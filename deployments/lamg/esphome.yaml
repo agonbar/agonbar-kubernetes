@@ -11,7 +11,7 @@
 # wifi.use_address.
 #
 # Only on the lamg LB pool (LAN + tailnet), no public Ingress. Login is
-# USERNAME/PASSWORD from the esphome-auth SealedSecret; the credentials live in
+# ESPHOME_USERNAME/ESPHOME_PASSWORD from the esphome-auth SealedSecret; the credentials live in
 # the personal Bitwarden vault as "ESPHome lamg".
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -64,12 +64,12 @@ spec:
               value: Europe/Madrid
             - name: ESPHOME_DASHBOARD_USE_PING
               value: "true"
-            - name: USERNAME
+            - name: ESPHOME_USERNAME
               valueFrom:
                 secretKeyRef:
                   name: esphome-auth
                   key: USERNAME
-            - name: PASSWORD
+            - name: ESPHOME_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: esphome-auth
