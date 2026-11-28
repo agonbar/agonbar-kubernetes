@@ -13,12 +13,13 @@
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: music-assistant-data
+  name: music-assistant-data-nas02
   namespace: lamg
 spec:
   accessModes:
     - ReadWriteOnce
-  # MA keeps its SQLite library DB in /data; local disk, not NFS.
+  # MA keeps its SQLite library DB in /data; local disk, not NFS. local-path
+  # only goes on nas02-k3s (lamg) or ovh02 (cloud), never on the other nodes.
   storageClassName: local-path
   resources:
     requests:
@@ -86,10 +87,11 @@ spec:
       volumes:
         - name: data
           persistentVolumeClaim:
-            claimName: music-assistant-data
-      # local-path pins the volume to one node; next to homeassistant (nas00 flaps).
+            claimName: music-assistant-data-nas02
+      # local-path pins the volume to its node. Moved off nas01 on 2026-11-28:
+      # 3.6 GB there thrashed with HA + EMQX + MA.
       nodeSelector:
-        kubernetes.io/hostname: nas01
+        kubernetes.io/hostname: nas02-k3s
 
 ---
 kind: Service
