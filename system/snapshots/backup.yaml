@@ -632,6 +632,9 @@ data:
     backup_pvc lamg plex-config-lan
     backup_pvc lamg vscode-config-nfs
     backup_pvc lamg zigbee2mqtt-config-nfs
+    # local-path on nas01 and nas02-k3s; both reach NFS_SERVER_TAILNET.
+    backup_local_path_pvc lamg music-assistant-data
+    backup_local_path_pvc lamg esphome-config
 
     # piracy namespace
     # Swapped to the live claims on 2026-09-11. Nine entries here still named
