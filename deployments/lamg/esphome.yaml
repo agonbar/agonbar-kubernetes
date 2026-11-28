@@ -1,0 +1,115 @@
+# ESPHome Device Builder (dashboard) for the lamg house: create, compile and
+# OTA-flash ESP32/ESP8266 firmware. HA lamg's built-in esphome integration then
+# adds each device by IP (the HA pod sees no LAN mDNS, so nothing auto-discovers).
+#
+# On nas02-k3s, not nas01: compiling needs ~1-2 GB and nas01 (3.6 GB) already
+# thrashes under HA + EMQX + Music Assistant. nas02-k3s has 16 GB and is on the
+# lamg LAN, so OTA uploads and the native API reach the devices directly.
+#
+# Not on hostNetwork, so no mDNS: device status is a ping
+# (ESPHOME_DASHBOARD_USE_PING) and each device yaml should set a static IP or
+# wifi.use_address.
+#
+# Only on the lamg LB pool (LAN + tailnet), no public Ingress. Login is
+# USERNAME/PASSWORD from the esphome-auth SealedSecret; the credentials live in
+# the personal Bitwarden vault as "ESPHome lamg".
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: esphome-config
+  namespace: lamg
+spec:
+  accessModes:
+    - ReadWriteOnce
+  # Device yamls plus the PlatformIO build cache; local disk, builds on NFS crawl.
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 10Gi
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: esphome
+    keel.sh/policy: force
+    keel.sh/match-tag: "true"
+    keel.sh/trigger: poll
+  annotations:
+    keel.sh/pollSchedule: "@every 72h"
+  name: esphome
+  namespace: lamg
+spec:
+  strategy:
+    type: Recreate
+  replicas: 1
+  selector:
+    matchLabels:
+      app: esphome
+  template:
+    metadata:
+      labels:
+        app: esphome
+    spec:
+      containers:
+        - image: ghcr.io/esphome/esphome:latest
+          name: esphome
+          ports:
+            - containerPort: 6052
+              name: http
+              protocol: TCP
+          env:
+            - name: TZ
+              value: Europe/Madrid
+            - name: ESPHOME_DASHBOARD_USE_PING
+              value: "true"
+            - name: USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: esphome-auth
+                  key: USERNAME
+            - name: PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: esphome-auth
+                  key: PASSWORD
+          volumeMounts:
+            - name: config
+              mountPath: /config
+          livenessProbe:
+            tcpSocket:
+              port: 6052
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 50m
+              memory: 256Mi
+            limits:
+              memory: 2Gi
+      volumes:
+        - name: config
+          persistentVolumeClaim:
+            claimName: esphome-config
+      # local-path pins the volume to this node.
+      nodeSelector:
+        kubernetes.io/hostname: nas02-k3s
+
+---
+kind: Service
+apiVersion: v1
+metadata:
+  name: esphome-lamg
+  namespace: lamg
+  labels:
+    svccontroller.k3s.cattle.io/lbpool: lamg
+spec:
+  type: LoadBalancer
+  selector:
+    app: esphome
+  ports:
+    - protocol: TCP
+      port: 6052
+      targetPort: 6052
+      name: http
