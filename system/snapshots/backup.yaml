@@ -518,7 +518,13 @@ data:
     # file is one user avatar. Nothing in it is worth a nightly copy.
     # agent-zero/agent-zero-usr and agent-zero-guz-usr have their own nightly tar to nas02
     # (deployments/agent-zero/backup.yaml).
-    COVERAGE_SKIP="desguace-staging/db-data immich/immich-db-data-local dawarich/dawarich-db-data-pg18 piracy/bookorbit-data agent-zero/agent-zero-usr agent-zero/agent-zero-guz-usr"
+    # lamg/music-assistant-data-nas02 and aya/music-assistant-data: Music Assistant
+    # opens auth.db and library.db with exclusive locking (WAL, no -shm), so
+    # sqlite3 .backup gets "database is locked" while it runs, even with a busy
+    # timeout. What is in there can be redone by hand: the library is rebuilt from
+    # Jellyfin, settings.json holds the provider setup and auth.db the logins. A loss
+    # means onboarding again, re-adding Jellyfin and re-adding HA's integration.
+    COVERAGE_SKIP="desguace-staging/db-data immich/immich-db-data-local dawarich/dawarich-db-data-pg18 piracy/bookorbit-data agent-zero/agent-zero-usr agent-zero/agent-zero-guz-usr lamg/music-assistant-data-nas02 aya/music-assistant-data"
 
     check_coverage() {
       echo "========================================="
@@ -632,8 +638,6 @@ data:
     backup_pvc lamg plex-config-lan
     backup_pvc lamg vscode-config-nfs
     backup_pvc lamg zigbee2mqtt-config-nfs
-    # local-path on nas02-k3s; it reaches NFS_SERVER_TAILNET.
-    backup_local_path_pvc lamg music-assistant-data-nas02
     backup_local_path_pvc lamg esphome-config
 
     # piracy namespace
