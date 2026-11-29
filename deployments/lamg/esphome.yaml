@@ -10,9 +10,11 @@
 # (ESPHOME_DASHBOARD_USE_PING) and each device yaml should set a static IP or
 # wifi.use_address.
 #
-# Only on the lamg LB pool (LAN + tailnet), no public Ingress. Login is
-# ESPHOME_USERNAME/ESPHOME_PASSWORD from the esphome-auth SealedSecret; the credentials live in
-# the personal Bitwarden vault as "ESPHome lamg".
+# Only on the lamg LB pool (LAN + tailnet), no public Ingress. No login: from
+# outside it goes through HA lamg's sidebar (hass_ingress) behind HA's login,
+# and on the LAN the user accepts it open. To turn a login back on, set
+# ESPHOME_USERNAME/ESPHOME_PASSWORD from the esphome-auth SealedSecret
+# ("ESPHome lamg" in the personal Bitwarden).
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -64,16 +66,6 @@ spec:
               value: Europe/Madrid
             - name: ESPHOME_DASHBOARD_USE_PING
               value: "true"
-            - name: ESPHOME_USERNAME
-              valueFrom:
-                secretKeyRef:
-                  name: esphome-auth
-                  key: USERNAME
-            - name: ESPHOME_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: esphome-auth
-                  key: PASSWORD
           volumeMounts:
             - name: config
               mountPath: /config
