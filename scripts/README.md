@@ -52,6 +52,7 @@ not listed in this README, so adding one is a deliberate decision.
 | `strata-build-image.sh` | Builds the Strata LLM server image with BuildKit inside the cluster and pushes it. |
 | `strata-gateway` | Source of the gateway in front of Strata (`deployments/strata`). |
 | `tdarr-status.sh` | One-shot answer to "why isn't Tdarr transcoding?". |
+| `tdarr-node-schedule.sh` | Limits a Tdarr node to some hours (work-vm-00: 00-08, cheap electricity). |
 | `ha-assist.py` | Exposes entities to Home Assistant Assist and queries the conversation agent. |
 | `ha-litellm-drift-configmap.sh` | Regenerates the ConfigMap of the `ha-litellm-drift` CronJob. |
 | `bookorbit-bootstrap.sh` | Configures a fresh BookOrbit through its API. |

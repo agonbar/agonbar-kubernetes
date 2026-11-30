@@ -62,7 +62,7 @@ const count = t => api('client/status-tables',
     const zero = Object.entries(L).filter(([k, v]) => k.endsWith('cpu') && v === 0).map(([k]) => k);
     console.log('node           ' + n.nodeName.padEnd(18) + ' tc=' + L.transcodecpu + ' hc=' + L.healthcheckcpu +
       ' paused=' + n.nodePaused + ' running=[' + (w.join(',') || '-') + ']' +
-      (zero.length ? '  <-- ' + zero.join(',') + '=0' : ''));
+      (!zero.length ? '' : n.scheduleEnabled ? '  (outside node schedule, see tdarr-node-schedule.sh)' : '  <-- ' + zero.join(',') + '=0'));
   }
   if (stuck) console.log('VERDICT        ' + stuck + ' worker(s) stuck for over 12h');
   else if (tq > 0 && idle > 0) console.log('VERDICT        ' + idle + ' transcode slot(s) idle with ' + tq + ' queued');
