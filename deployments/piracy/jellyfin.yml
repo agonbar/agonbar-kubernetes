@@ -129,7 +129,7 @@ spec:
             failureThreshold: 3
           resources:
             requests:
-              memory: 128Mi
+              memory: 768Mi
               cpu: 100m
       volumes:
         - name: config

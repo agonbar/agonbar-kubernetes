@@ -52,7 +52,7 @@ spec:
           resources:
             requests:
               cpu: 5m
-              memory: 30Mi
+              memory: 96Mi
       volumes:
         - name: config
           nfs:

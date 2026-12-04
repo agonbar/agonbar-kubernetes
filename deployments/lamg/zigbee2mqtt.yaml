@@ -75,7 +75,7 @@ spec:
           resources:
             requests:
               cpu: 5m
-              memory: 30Mi
+              memory: 160Mi
               devices/sonoffzigbeedongle: "1"
             limits:
               devices/sonoffzigbeedongle: "1"
