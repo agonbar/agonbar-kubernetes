@@ -95,7 +95,7 @@ spec:
                       failureThreshold: 3
                   resources:
                       requests:
-                          memory: 128Mi
+                          memory: 160Mi
                           cpu: 100m
                       limits:
                           memory: 1Gi
