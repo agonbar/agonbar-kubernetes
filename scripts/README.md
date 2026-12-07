@@ -41,6 +41,7 @@ not listed in this README, so adding one is a deliberate decision.
 | `audit-pod-requests.sh` | Compares what each pod uses against what it requests. |
 | `devbox-smoke.sh` | Smoke test for `deployments/agonbar/devbox.yaml`, run locally with podman. |
 | `netbird-exit-setup.sh` | NetBird management side of the internet exits in `deployments/netbird-exit`. |
+| `netbird-jellyfin-relay-setup.sh` | NetBird management side of `deployments/jellyfin-relay` (remote Jellyfin behind ovh02:8097). |
 | `ovh-dns.sh` | Manages records in the cluster's DNS zone through the OVH API. |
 | `ovh-dns-token-wizard.sh` | Walks through creating the OVH API token `ovh-dns.sh` needs. |
 | `wizard-argocd-github-token.sh` | Walks through creating the GitHub token ArgoCD pulls this repo with. |

@@ -1,0 +1,109 @@
+# Public entry for a Jellyfin server that lives on a remote PC, not in the
+# cluster: http://<ovh02 public IP>:8097 -> this pod -> NetBird -> PC:8096.
+#
+# The pod is a NetBird peer (group jellyfin-relay) plus a socat that forwards
+# 8096 to the server's NetBird IP. The NetBird side (groups, the one-way
+# tcp/8096 policy, the setup key) and the Secret media/jellyfin-relay
+# (NB_SETUP_KEY, TARGET) come from scripts/netbird-jellyfin-relay-setup.sh.
+# Nothing secret is in git.
+#
+# Pinned to ovh02 with a fixed WireGuard port (UDP 51832, hostPort) announced
+# on the public IP, so the remote PC can connect P2P instead of through the
+# relays, which cap at ~13 Mbps (too little for video). 51830 is exit-ovh,
+# 51820 is subspace.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jellyfin-relay
+  namespace: media
+  labels:
+    app: jellyfin-relay
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate          # hostPort
+  selector:
+    matchLabels:
+      app: jellyfin-relay
+  template:
+    metadata:
+      labels:
+        app: jellyfin-relay
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: ovh02
+      containers:
+        - name: netbird
+          image: netbirdio/netbird:0.83.2   # pinned to the management version
+          env:
+            - name: NB_MANAGEMENT_URL
+              value: https://netbird.senseivision.ai
+            - name: NB_HOSTNAME
+              value: jellyfin-relay
+            - name: NB_WIREGUARD_PORT
+              value: "51832"
+            - name: NB_EXTERNAL_IP_MAP
+              value: 80.241.214.254/eth0
+            - name: NB_SETUP_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: jellyfin-relay
+                  key: NB_SETUP_KEY
+          ports:
+            - {name: wireguard, containerPort: 51832, hostPort: 51832, protocol: UDP}
+          securityContext:
+            capabilities:
+              add: [NET_ADMIN]    # kernel WireGuard + routes
+          volumeMounts:
+            - name: nb-config
+              mountPath: /etc/netbird
+            - name: tun
+              mountPath: /dev/net/tun
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+        - name: socat
+          image: alpine/socat:1.8.1.3
+          args: ["TCP-LISTEN:8096,fork,reuseaddr", "TCP:$(TARGET):8096"]
+          env:
+            - name: TARGET
+              valueFrom:
+                secretKeyRef:
+                  name: jellyfin-relay
+                  key: TARGET
+          ports:
+            - {name: http, containerPort: 8096}
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+      volumes:
+        - name: nb-config
+          emptyDir: {}
+        - name: tun
+          hostPath:
+            path: /dev/net/tun
+            type: CharDevice
+---
+# Was created by hand on 2026-05-18 with a manual EndpointSlice to the PC's
+# Tailscale IP. Same name, port and nodePort, so the public URL stays.
+apiVersion: v1
+kind: Service
+metadata:
+  name: jellyfin
+  namespace: media
+spec:
+  type: LoadBalancer
+  selector:
+    app: jellyfin-relay
+  ports:
+    - name: http
+      port: 8097
+      targetPort: 8096
+      nodePort: 32553
+      protocol: TCP
