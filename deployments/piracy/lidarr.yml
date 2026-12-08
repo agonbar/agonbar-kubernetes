@@ -100,7 +100,7 @@ spec:
                           memory: 192Mi
                           cpu: 100m
                       limits:
-                          memory: 1Gi
+                          memory: 2Gi
                           cpu: 1000m
             volumes:
                 - name: config
