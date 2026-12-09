@@ -12,6 +12,8 @@
 #     everything; kubernetes-00/10 lost their health-check slot that way)
 #   - tdarr-node pods the DaemonSet wants but the server doesn't see
 #   - workers running for over 12h (a hung ffmpeg keeps its slot and looks busy)
+#   - the real transcode queue: table1 is empty outside the library schedule and skips
+#     files waiting for a health check, so count Queued files in the DB instead
 set -euo pipefail
 K="kubectl --context ${CTX:-lamg} -n piracy"
 POD=$($K get pods -l app=tdarr -o jsonpath='{.items[0].metadata.name}')
@@ -26,7 +28,10 @@ const count = t => api('client/status-tables',
   { start: 0, pageSize: 1, filters: [], sorts: [], opts: { table: t } }).then(r => r.totalCount);
 (async () => {
   const [tq, hq, g, nodes, libs] = await Promise.all([
-    count('table1'), count('table4'),
+    // Not table1: outside the library schedule Tdarr empties it while files stay Queued,
+    // and it leaves out files still waiting for their health check (53 of 124, 2026-12-09).
+    api('cruddb', { collection: 'FileJSONDB', mode: 'getAll' }).then(fs => fs.filter(f => f.TranscodeDecisionMaker === 'Queued')),
+    count('table4'),
     api('cruddb', { collection: 'SettingsGlobalJSONDB', mode: 'getById', docID: 'globalsettings' }),
     api('get-nodes'),
     api('cruddb', { collection: 'LibrarySettingsJSONDB', mode: 'getAll' }),
@@ -34,12 +39,16 @@ const count = t => api('client/status-tables',
   const now = new Date();
   const slot = ['Sun','Mon','Tue','Wed','Thur','Fri','Sat'][now.getDay()] + ':' +
     String(now.getHours()).padStart(2, '0') + '-' + String((now.getHours() + 1) % 24).padStart(2, '0');
-  console.log('queues         transcode=' + tq + ' healthcheck=' + hq);
+  const hcWait = tq.filter(f => f.HealthCheck === 'Queued').length;
+  console.log('queues         transcode=' + tq.length + ' healthcheck=' + hq +
+    (hcWait ? '  (' + hcWait + ' of the transcode queue wait for a health check' + (hq === 0 ? ' that is not queued' : '') + ')' : ''));
   console.log('gate           prioritiseHealthChecks=' + g.prioritiseHealthChecks +
     (g.prioritiseHealthChecks && hq > 0 ? '  <-- BLOCKING all transcodes until healthcheck=0' : ''));
   console.log('paused         pauseAllNodes=' + g.pauseAllNodes + ' ignoreSchedules=' + g.ignoreSchedules);
+  let inSchedule = g.ignoreSchedules;
   for (const l of libs) {
     const on = (l.schedule || []).find(s => s._id === slot);
+    if (on && on.checked) inSchedule = true;
     console.log('library        ' + l._id + ' slot ' + slot + ' ' + (on && on.checked ? 'IN schedule' : 'OUT of schedule'));
   }
   let idle = 0, stuck = 0;
@@ -65,7 +74,7 @@ const count = t => api('client/status-tables',
       (!zero.length ? '' : n.scheduleEnabled ? '  (outside node schedule, see tdarr-node-schedule.sh)' : '  <-- ' + zero.join(',') + '=0'));
   }
   if (stuck) console.log('VERDICT        ' + stuck + ' worker(s) stuck for over 12h');
-  else if (tq > 0 && idle > 0) console.log('VERDICT        ' + idle + ' transcode slot(s) idle with ' + tq + ' queued');
+  else if (tq.length > 0 && idle > 0 && inSchedule) console.log('VERDICT        ' + idle + ' transcode slot(s) idle with ' + tq.length + ' queued');
   else console.log('VERDICT        ok');
 })().catch(e => { console.error(e); process.exit(1); });
 JS
