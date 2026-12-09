@@ -75,6 +75,11 @@ spec:
                         value: '950'
                       - name: UMASK_SET
                         value: '002'
+                      # SVT-AV1 runs 75-150 threads and glibc gives each its own malloc arena, so an
+                      # encode's RSS keeps climbing (5.8 GB by the end of a 1080p episode). Two arenas
+                      # hold it flat at ~2.9 GB; measured 2026-12-09 on kubernetes-10, speed within noise.
+                      - name: MALLOC_ARENA_MAX
+                        value: '2'
                       # Use the host's k8s node name as a stable suffix for the
                       # Tdarr nodeName so each pod registers separately.
                       - name: NODE_HOSTNAME
