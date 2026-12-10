@@ -62,7 +62,7 @@ spec:
                   # batches; its downloads not yet imported (phase != done) are kept.
                   # Drop sonarr/radarr from here when they are scaled to 0, or every
                   # run aborts on their missing queue.
-                  value: "sonarr=http://sonarr.piracy.svc.cluster.local:8989 radarr=http://radarr.piracy.svc.cluster.local:7878 holyarrs=http://holyarrs.holyarrs-trial.svc.cluster.local:6262"
+                  value: "sonarr=http://sonarr.piracy.svc.cluster.local:8989 radarr=http://radarr.piracy.svc.cluster.local:7878 holyarrs=http://holyarrs.piracy.svc.cluster.local:6262"
                 - name: SONARR_API_KEY
                   valueFrom:
                     secretKeyRef:

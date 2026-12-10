@@ -675,8 +675,8 @@ data:
     backup_pvc piracy tdarr-config-nfs
     backup_pvc piracy tdarr-server
 
-    # holyarrs is replacing sonarr; holyarrs-trial is where it runs during the migration.
-    backup_local_path_pvc holyarrs-trial holyarrs-config
+    # holyarrs is replacing sonarr, radarr and lidarr.
+    backup_local_path_pvc piracy holyarrs-config
 
     # BACKUP_ONLY sirve para relanzar un volumen suelto, asi que ahi la cobertura
     # no significa nada y el chequeo no aplica.

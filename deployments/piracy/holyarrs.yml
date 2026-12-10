@@ -1,0 +1,178 @@
+# HolyArrs, replacing Sonarr, Radarr, Lidarr and Bazarr (migration started
+# 2026-12-10; it ran as a hand-applied trial in ns holyarrs-trial before).
+#
+# /config is SQLite, so it lives on local-path on nas02-k3s, not on NFS
+# (HolyArrs refuses network shares) nor iSCSI (the ext4 corruption of 2026-09).
+# The claim binds the trial's volume by name: its PV was set to Retain and its
+# claimRef cleared, so nothing was copied. Pinned because the data only
+# exists on nas02-k3s.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: holyarrs-config
+  namespace: piracy
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: local-path
+  volumeName: pvc-36039627-ef4a-45b1-b115-83ab48c26059
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: holyarrs
+  namespace: piracy
+  labels:
+    app: holyarrs
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: holyarrs
+  template:
+    metadata:
+      labels:
+        app: holyarrs
+    spec:
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/hostname: nas02-k3s
+      containers:
+        - name: holyarrs
+          image: holyarrs/holyarrs:1.3.32
+          env:
+            - name: TZ
+              value: Europe/Madrid
+            - name: PUID
+              value: "950"
+            - name: PGID
+              value: "950"
+            # MCP and the other AI apps are behind this switch.
+            - name: HOLYARRS_FLAGS
+              value: ai_apps
+          ports:
+            - name: web
+              containerPort: 6262
+          startupProbe:
+            httpGet:
+              path: /ping
+              port: web
+            periodSeconds: 10
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /ping
+              port: web
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: web
+            periodSeconds: 15
+          resources:
+            requests:
+              memory: 1Gi
+              cpu: 100m
+            # Above 2.5Gi so it does not start in low-memory mode.
+            limits:
+              memory: 4Gi
+              cpu: 2000m
+          volumeMounts:
+            - name: config
+              mountPath: /config
+            - name: data
+              mountPath: /data
+            # Same paths as Sonarr, Radarr, Lidarr and qBittorrent, so no path
+            # map and Jellyfin sees the usual names.
+            - name: tv
+              mountPath: /tv
+            - name: downloads
+              mountPath: /downloads
+            - name: series
+              mountPath: /SERIES
+            - name: movies
+              mountPath: /movies
+            - name: peliculas
+              mountPath: /PELICULAS
+            - name: music
+              mountPath: /music
+      volumes:
+        - name: config
+          persistentVolumeClaim:
+            claimName: holyarrs-config
+        # Left from the trial: a copy of three titles (Cowboy Bebop, Frieren,
+        # "9 (2009)"). Cowboy Bebop and Frieren are still linked here; drop this
+        # mount once they are relinked to /tv.
+        - name: data
+          nfs:
+            server: 192.168.0.29
+            path: /mnt/RAID/docker/media/holyarrs-trial
+        - name: tv
+          nfs:
+            server: 192.168.0.29
+            path: /mnt/RAID/docker/media/tv
+        - name: downloads
+          nfs:
+            server: 192.168.0.29
+            path: /mnt/SSD/torrents
+        - name: series
+          nfs:
+            server: 192.168.0.29
+            path: /mnt/RAID/docker/media/SERIES
+        - name: movies
+          nfs:
+            server: 192.168.0.29
+            path: /mnt/RAID/docker/media/movies
+        - name: peliculas
+          nfs:
+            server: 192.168.0.29
+            path: /mnt/RAID/docker/media/PELICULAS
+        - name: music
+          nfs:
+            server: 192.168.0.29
+            path: /mnt/RAID/docker/media/music
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: holyarrs
+  namespace: piracy
+spec:
+  type: ClusterIP
+  selector:
+    app: holyarrs
+  ports:
+    - name: web
+      port: 6262
+      targetPort: web
+---
+# Same pattern as sonarr-https: public through Traefik, HolyArrs' own login.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: holyarrs-https
+  namespace: piracy
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: holyarrs.${BASE_DOMAIN}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: holyarrs
+                port:
+                  number: 6262
+  tls:
+    - hosts:
+        - holyarrs.${BASE_DOMAIN}
+      secretName: holyarrs.${BASE_DOMAIN}
