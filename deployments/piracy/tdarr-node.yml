@@ -89,7 +89,9 @@ spec:
                       - name: nodeName
                         value: $(NODE_HOSTNAME)-pod
                       - name: serverIP
-                        value: 100.72.0.16
+                        # The Service, not orange-pi5's tailnet IP: the server can run on any
+                        # lamg node. Trailing dot skips the ndots:5 search list.
+                        value: tdarr.piracy.svc.cluster.local.
                       - name: serverPort
                         value: '8266'
                       - name: serverURL

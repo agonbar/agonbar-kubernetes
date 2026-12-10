@@ -102,7 +102,6 @@ spec:
                       - containerPort: 8265
                         protocol: TCP
                       - containerPort: 8266
-                        hostPort: 8266
                         protocol: TCP
                   volumeMounts:
                       - name: config
@@ -189,8 +188,10 @@ spec:
                 - name: host-proc-mounts
                   hostPath:
                       path: /proc/1/mounts
+            # Any lamg node: tdarr-server is iSCSI on the NAS LAN. Workers reach
+            # it through the Service, so it is not tied to orange-pi5 any more.
             nodeSelector:
-                kubernetes.io/hostname: orange-pi5
+                svccontroller.k3s.cattle.io/lbpool: lamg
 ---
 apiVersion: v1
 kind: Service

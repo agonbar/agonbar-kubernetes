@@ -181,9 +181,26 @@ spec:
         - name: tls
           secret:
             secretName: sure-tls
+      # Any lamg node except nas00 (short of memory); nas02-k3s preferred.
       nodeSelector:
         svccontroller.k3s.cattle.io/lbpool: lamg
-        kubernetes.io/hostname: nas02-k3s
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: NotIn
+                    values:
+                      - nas00
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values:
+                      - nas02-k3s
 
 ---
 apiVersion: apps/v1
@@ -239,9 +256,26 @@ spec:
         - name: storage
           persistentVolumeClaim:
             claimName: sure-storage
+      # Any lamg node except nas00 (short of memory); nas02-k3s preferred.
       nodeSelector:
         svccontroller.k3s.cattle.io/lbpool: lamg
-        kubernetes.io/hostname: nas02-k3s
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: NotIn
+                    values:
+                      - nas00
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values:
+                      - nas02-k3s
 
 ---
 # Queue only, no persistence. Sidekiq-cron re-registers its schedule at boot,
@@ -283,7 +317,6 @@ spec:
               memory: 256Mi
       nodeSelector:
         svccontroller.k3s.cattle.io/lbpool: lamg
-        kubernetes.io/hostname: nas02-k3s
 
 ---
 apiVersion: v1

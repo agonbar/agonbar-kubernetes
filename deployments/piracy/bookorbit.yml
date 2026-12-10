@@ -120,11 +120,28 @@ spec:
                   nfs:
                       server: 192.168.0.29
                       path: /mnt/SSD/torrents
-            # nas02-k3s: 16GiB and on nas02's LAN, so the NFS share is local. orange-pi5,
-            # the other lamg node it could land on, is short of memory.
+            # Any lamg node except nas00 and orange-pi5, which are short of memory.
+            # nas02-k3s preferred: 16GiB and on nas02's LAN, so the NFS share is local.
             nodeSelector:
                 svccontroller.k3s.cattle.io/lbpool: lamg
-                kubernetes.io/hostname: nas02-k3s
+            affinity:
+                nodeAffinity:
+                    requiredDuringSchedulingIgnoredDuringExecution:
+                        nodeSelectorTerms:
+                            - matchExpressions:
+                                - key: kubernetes.io/hostname
+                                  operator: NotIn
+                                  values:
+                                      - nas00
+                                      - orange-pi5
+                    preferredDuringSchedulingIgnoredDuringExecution:
+                        - weight: 100
+                          preference:
+                              matchExpressions:
+                                  - key: kubernetes.io/hostname
+                                    operator: In
+                                    values:
+                                        - nas02-k3s
 
 ---
 kind: Service

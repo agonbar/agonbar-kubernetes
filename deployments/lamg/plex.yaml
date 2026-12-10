@@ -134,7 +134,6 @@ spec:
               path: /mnt/RAID/docker/media
       nodeSelector:
         svccontroller.k3s.cattle.io/lbpool: lamg
-        kubernetes.io/hostname: orange-pi5
 
 ---
 apiVersion: v1
