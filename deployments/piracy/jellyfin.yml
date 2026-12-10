@@ -56,10 +56,7 @@ spec:
               mountPath: /host-proc-mounts
         # Transcodes run on jellyfin-ffmpeg-rk (orange-pi5, rkmpp) through
         # rffmpeg, so Jellyfin itself can land on any lamg node. This puts the
-        # SSH key where the rffmpeg mod looks for it, and copies subtitles
-        # and attachments extracted since the last run into the shared NFS
-        # folder that replaces them below. -n never overwrites, so it is a
-        # no-op once the move is done.
+        # SSH key where the rffmpeg mod looks for it.
         - name: rffmpeg-prep
           image: alpine:latest
           imagePullPolicy: IfNotPresent
@@ -70,16 +67,9 @@ spec:
               set -e
               mkdir -p /config/rffmpeg/.ssh
               install -o 950 -g 950 -m 600 /keys/id_rsa /config/rffmpeg/.ssh/id_rsa
-              for d in subtitles attachments; do
-                [ -d "/config/data/data/$d" ] || continue
-                cp -an "/config/data/data/$d/." "/shared/$d/"
-              done
-              echo "[rffmpeg-prep] key installed, subtitles and attachments synced"
           volumeMounts:
             - name: config
               mountPath: /config
-            - name: shared
-              mountPath: /shared
             - name: rffmpeg-ssh
               mountPath: /keys
               readOnly: true
