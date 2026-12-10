@@ -1,0 +1,146 @@
+# Remote ffmpeg for Jellyfin (rffmpeg). Jellyfin floats across lamg; this
+# pod stays on orange-pi5, the only node with the RK3588 decoder (rkmpp),
+# and Jellyfin runs every ffmpeg/ffprobe here over SSH.
+#
+# rffmpeg passes Jellyfin's absolute paths unchanged, so the paths ffmpeg
+# reads and writes must be the same in both pods: /media and /data (NFS),
+# plus transcodes, tmp (TMPDIR, used by trickplay), subtitles and
+# attachments, which live in the jellyfin-shared NFS folder.
+#
+# If this pod is down, rffmpeg falls back to local ffmpeg, which fails for
+# transcodes and trickplay because encoding.xml says rkmpp. Direct play and
+# library scans keep working. That is accepted: it recovers by itself.
+#
+# Same image as Jellyfin so ffmpeg has the same version and path. The image
+# has no sshd, so it is installed at start, and the jellyfin user (uid 950,
+# like PUID in Jellyfin) is created here because /init (s6) is bypassed.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jellyfin-ffmpeg-rk
+  namespace: piracy
+  labels:
+    app: jellyfin-ffmpeg-rk
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: jellyfin-ffmpeg-rk
+  template:
+    metadata:
+      labels:
+        app: jellyfin-ffmpeg-rk
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: orange-pi5
+      containers:
+        - name: sshd
+          image: lscr.io/linuxserver/jellyfin:latest
+          imagePullPolicy: Always
+          securityContext:
+            privileged: true # host /dev: mpp_service, rga, dri, dma_heap
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -euo pipefail
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends openssh-server >/dev/null
+
+              # Device groups on the host: 44 (video) and 110 (render).
+              getent group 110 >/dev/null || groupadd -g 110 render-host
+              groupadd -o -g 950 jellyfin
+              useradd -o -u 950 -g 950 -G 44,110 -M -d /tmp -s /bin/bash jellyfin
+
+              # Secret files are root 0400; sshd reads authorized_keys as the
+              # user, so copy them with the modes sshd expects.
+              install -m 600 /keys/ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key
+              install -m 644 /keys/ssh_host_ed25519_key.pub /etc/ssh/ssh_host_ed25519_key.pub
+              install -m 644 /keys/authorized_keys /etc/ssh/authorized_keys_jellyfin
+              cat > /etc/ssh/sshd_config <<'CONF'
+              Port 22
+              HostKey /etc/ssh/ssh_host_ed25519_key
+              AuthorizedKeysFile /etc/ssh/authorized_keys_jellyfin
+              AllowUsers jellyfin
+              PermitRootLogin no
+              PasswordAuthentication no
+              KbdInteractiveAuthentication no
+              UsePAM no
+              X11Forwarding no
+              PrintMotd no
+              MaxStartups 50:30:100
+              MaxSessions 50
+              CONF
+              mkdir -p /run/sshd
+              echo "[jellyfin-ffmpeg-rk] sshd up"
+              exec /usr/sbin/sshd -D -e
+          ports:
+            - containerPort: 22
+              name: ssh
+          readinessProbe:
+            tcpSocket:
+              port: 22
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: 22
+            initialDelaySeconds: 180
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+          volumeMounts:
+            - name: keys
+              mountPath: /keys
+              readOnly: true
+            - name: media
+              mountPath: /media
+            - name: data
+              mountPath: /data
+            - name: shared
+              mountPath: /config/cache/transcodes
+              subPath: transcodes
+            - name: shared
+              mountPath: /config/cache/tmp
+              subPath: tmp
+            - name: shared
+              mountPath: /config/data/data/subtitles
+              subPath: subtitles
+            - name: shared
+              mountPath: /config/data/data/attachments
+              subPath: attachments
+      volumes:
+        - name: keys
+          secret:
+            secretName: jellyfin-rffmpeg-ssh
+            defaultMode: 0400
+        - name: media
+          nfs:
+            server: 192.168.0.29
+            path: /mnt/RAID/docker/media
+        - name: data
+          nfs:
+            server: 192.168.0.29
+            path: /mnt/RAID/Public
+        # Created by hand on 2026-12-10, owned by 950:950.
+        - name: shared
+          nfs:
+            server: 192.168.0.29
+            path: /mnt/RAID/docker/jellyfin-shared
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: jellyfin-ffmpeg-rk
+  namespace: piracy
+spec:
+  selector:
+    app: jellyfin-ffmpeg-rk
+  ports:
+    - name: ssh
+      port: 22
+      targetPort: 22
