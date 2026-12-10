@@ -54,42 +54,35 @@ spec:
               mountPath: /config
             - name: host-proc-mounts
               mountPath: /host-proc-mounts
-        # Hardware acceleration follows the node Jellyfin lands on. orange-pi5
-        # (RK3588) has /dev/mpp_service and gets rkmpp; any other node gets
-        # none, because a type whose devices are missing breaks playback and
-        # trickplay. Trickplay on 4K HEVC in software took ~4.8 cores.
-        # Privileged so it sees the host /dev, like the jellyfin container.
-        - name: hwaccel-config
+        # Transcodes run on jellyfin-ffmpeg-rk (orange-pi5, rkmpp) through
+        # rffmpeg, so Jellyfin itself can land on any lamg node. This puts the
+        # SSH key where the rffmpeg mod looks for it, and copies subtitles
+        # and attachments extracted since the last run into the shared NFS
+        # folder that replaces them below. -n never overwrites, so it is a
+        # no-op once the move is done.
+        - name: rffmpeg-prep
           image: alpine:latest
           imagePullPolicy: IfNotPresent
-          securityContext:
-            privileged: true
           command:
             - /bin/sh
             - -c
             - |
               set -e
-              F=/config/encoding.xml
-              [ -f "$F" ] || exit 0
-              if [ -e /dev/mpp_service ]; then T=rkmpp; else T=none; fi
-              awk -v t="$T" '
-                /<HardwareAccelerationType>/ { sub(/>[^<]*</, ">" t "<") }
-                /<HardwareDecodingCodecs>/ {
-                  print
-                  n = split("h264 hevc mpeg2video vp8 vp9 av1", c, " ")
-                  for (i = 1; i <= n; i++) print "    <string>" c[i] "</string>"
-                  skip = 1; next
-                }
-                skip && /<\/HardwareDecodingCodecs>/ { skip = 0 }
-                skip { next }
-                { print }
-              ' "$F" > "$F.new"
-              # cat into the original keeps its owner (950), mv would not.
-              cat "$F.new" > "$F" && rm "$F.new"
-              echo "[hwaccel-config] HardwareAccelerationType=$T"
+              mkdir -p /config/rffmpeg/.ssh
+              install -o 950 -g 950 -m 600 /keys/id_rsa /config/rffmpeg/.ssh/id_rsa
+              for d in subtitles attachments; do
+                [ -d "/config/data/data/$d" ] || continue
+                cp -an "/config/data/data/$d/." "/shared/$d/"
+              done
+              echo "[rffmpeg-prep] key installed, subtitles and attachments synced"
           volumeMounts:
             - name: config
               mountPath: /config
+            - name: shared
+              mountPath: /shared
+            - name: rffmpeg-ssh
+              mountPath: /keys
+              readOnly: true
       containers:
         - name: jellyfin
           # Deliberately :latest. Major versions land unattended, and that is
@@ -114,6 +107,24 @@ spec:
               value: "950"
             - name: TZ
               value: Europe/Madrid
+            # rffmpeg runs ffmpeg and ffprobe on jellyfin-ffmpeg-rk over SSH.
+            # RFFMPEG_USER and RFFMPEG_HOST only apply on the first run, which
+            # writes /config/rffmpeg/rffmpeg.yml and rffmpeg.db. When the
+            # worker is down transcodes and trickplay fail until it is back;
+            # direct play and scans keep working.
+            - name: DOCKER_MODS
+              value: linuxserver/mods:jellyfin-rffmpeg
+            - name: RFFMPEG_USER
+              value: jellyfin
+            - name: RFFMPEG_HOST
+              value: jellyfin-ffmpeg-rk
+            # Skips the mod's wake-on-LAN wrapper, which pings the host first.
+            - name: FFMPEG_PATH
+              value: /usr/local/bin/ffmpeg
+            # Trickplay and image extraction write here, and the worker must
+            # see the same files at the same path.
+            - name: TMPDIR
+              value: /config/cache/tmp
           ports:
             - containerPort: 8096
               protocol: TCP
@@ -130,8 +141,21 @@ spec:
               mountPath: /data
             - name: media
               mountPath: /media
-            # No /dev mounts: privileged already exposes the host devices, and
-            # the hwaccel-config init container picks the matching type.
+            # Everything ffmpeg reads or writes outside /media and /data has
+            # to be at the same path on jellyfin-ffmpeg-rk, so these live on
+            # NFS instead of the iSCSI config volume.
+            - name: shared
+              mountPath: /config/cache/transcodes
+              subPath: transcodes
+            - name: shared
+              mountPath: /config/cache/tmp
+              subPath: tmp
+            - name: shared
+              mountPath: /config/data/data/subtitles
+              subPath: subtitles
+            - name: shared
+              mountPath: /config/data/data/attachments
+              subPath: attachments
           # Liveness alone gave startup 30s + 3x15s = 75s. The 12.0 upgrade
           # took 2m06s ("Startup complete 0:02:06") running 31 schema
           # migrations, so it only survived on luck. A startup probe means
@@ -175,6 +199,14 @@ spec:
           nfs:
             server: 192.168.0.29
             path: /mnt/RAID/docker/media
+        - name: shared
+          nfs:
+            server: 192.168.0.29
+            path: /mnt/RAID/docker/jellyfin-shared
+        - name: rffmpeg-ssh
+          secret:
+            secretName: jellyfin-rffmpeg-ssh
+            defaultMode: 0400
         - name: host-proc-mounts
           hostPath:
             path: /proc/1/mounts
@@ -183,17 +215,6 @@ spec:
       # node dies, Jellyfin comes back on another one.
       nodeSelector:
         svccontroller.k3s.cattle.io/lbpool: lamg
-      # Prefer, never require, arm64: in lamg that is orange-pi5, the only
-      # node with hardware decoding.
-      affinity:
-        nodeAffinity:
-          preferredDuringSchedulingIgnoredDuringExecution:
-            - weight: 100
-              preference:
-                matchExpressions:
-                  - key: kubernetes.io/arch
-                    operator: In
-                    values: [arm64]
 ---
 apiVersion: v1
 kind: Service
