@@ -22,7 +22,9 @@ metadata:
 spec:
   strategy:
     type: Recreate
-  replicas: 1
+  # Stopped 2026-12-10: the achievement-manager plugin fails against ASF 7.0.0.11
+  # (TypeLoadException ArchiSteamFarm.Steam.EAccess). Back to 1 once it is updated.
+  replicas: 0
   selector:
     matchLabels:
       app: archisteamfarm
