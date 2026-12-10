@@ -52,8 +52,15 @@ spec:
 
               # Device groups on the host: 44 (video) and 110 (render).
               getent group 110 >/dev/null || groupadd -g 110 render-host
-              groupadd -o -g 950 jellyfin
-              useradd -o -u 950 -g 950 -G 44,110 -M -d /tmp -s /bin/bash jellyfin
+              # The jellyfin package already ships a jellyfin user; reuse it.
+              getent group jellyfin >/dev/null && groupmod -o -g 950 jellyfin || groupadd -o -g 950 jellyfin
+              if id jellyfin >/dev/null 2>&1; then
+                usermod -o -u 950 -g 950 -G 44,110 -d /tmp -s /bin/bash jellyfin
+              else
+                useradd -o -u 950 -g 950 -G 44,110 -M -d /tmp -s /bin/bash jellyfin
+              fi
+              # A locked account ("!") refuses even key logins without PAM.
+              usermod -p '*' jellyfin
 
               # Secret files are root 0400; sshd reads authorized_keys as the
               # user, so copy them with the modes sshd expects.
