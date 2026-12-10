@@ -94,10 +94,9 @@ spec:
               mountPath: /data
             - name: media
               mountPath: /media
-            # TEMPORARY (2026-12-10): orange-pi5 is down, Jellyfin runs on
-            # nas02-k3s without the Rockchip devices (/dev/dri, /dev/dma_heap,
-            # /dev/mali0), so hardware transcoding is off. Revert this commit
-            # when orange-pi5 is back.
+            # No /dev/dri, /dev/mali0 or /dev/dma_heap: encoding.xml has
+            # HardwareAccelerationType none, so they were never used, and they
+            # only exist on orange-pi5. Jellyfin must not be tied to a node.
           # Liveness alone gave startup 30s + 3x15s = 75s. The 12.0 upgrade
           # took 2m06s ("Startup complete 0:02:06") running 31 schema
           # migrations, so it only survived on luck. A startup probe means
@@ -144,10 +143,11 @@ spec:
         - name: host-proc-mounts
           hostPath:
             path: /proc/1/mounts
-      # TEMPORARY: nas02-k3s is the only healthy node that reaches the NAS
-      # iSCSI portal on the LAN, which the jellyfin-config volume needs.
+      # Any node of the lamg site, never one named node: the jellyfin-config
+      # volume is iSCSI on the NAS LAN, which only these nodes reach. If its
+      # node dies, Jellyfin comes back on another one.
       nodeSelector:
-        kubernetes.io/hostname: nas02-k3s
+        svccontroller.k3s.cattle.io/lbpool: lamg
 ---
 apiVersion: v1
 kind: Service
