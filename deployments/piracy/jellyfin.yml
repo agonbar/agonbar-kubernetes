@@ -94,12 +94,10 @@ spec:
               mountPath: /data
             - name: media
               mountPath: /media
-            - name: dev-dri
-              mountPath: /dev/dri
-            - name: dev-dma-heap
-              mountPath: /dev/dma_heap
-            - name: dev-mali0
-              mountPath: /dev/mali0
+            # TEMPORARY (2026-12-10): orange-pi5 is down, Jellyfin runs on
+            # nas02-k3s without the Rockchip devices (/dev/dri, /dev/dma_heap,
+            # /dev/mali0), so hardware transcoding is off. Revert this commit
+            # when orange-pi5 is back.
           # Liveness alone gave startup 30s + 3x15s = 75s. The 12.0 upgrade
           # took 2m06s ("Startup complete 0:02:06") running 31 schema
           # migrations, so it only survived on luck. A startup probe means
@@ -143,20 +141,13 @@ spec:
           nfs:
             server: 192.168.0.29
             path: /mnt/RAID/docker/media
-        - name: dev-dri
-          hostPath:
-            path: /dev/dri
-        - name: dev-dma-heap
-          hostPath:
-            path: /dev/dma_heap
-        - name: dev-mali0
-          hostPath:
-            path: /dev/mali0
         - name: host-proc-mounts
           hostPath:
             path: /proc/1/mounts
+      # TEMPORARY: nas02-k3s is the only healthy node that reaches the NAS
+      # iSCSI portal on the LAN, which the jellyfin-config volume needs.
       nodeSelector:
-        kubernetes.io/hostname: orange-pi5
+        kubernetes.io/hostname: nas02-k3s
 ---
 apiVersion: v1
 kind: Service
