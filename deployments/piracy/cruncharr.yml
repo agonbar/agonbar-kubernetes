@@ -52,15 +52,16 @@ spec:
               value: "true"
             - name: ANIDL_SONARR_FANSUB
               value: "Cruncharr"
-            # Search asks Sonarr which episode (TVDB title, air date) a query is for, so
-            # a release is only labelled SxxEyy when its CR episode is that episode.
+            # Search asks HolyArrs' Sonarr API which episode (title, air date) a query is
+            # for, so a release is only labelled SxxEyy when its CR episode is that
+            # episode. The key is the one Seerr uses for the same API.
             - name: SONARR_URL
-              value: http://sonarr:8989
+              value: http://holyarrs:6262/sonarr
             - name: SONARR_API_KEY
               valueFrom:
                 secretKeyRef:
-                  name: anisub-secrets
-                  key: SONARR_API_KEY
+                  name: cruncharr
+                  key: holyarrs-sonarr-api-key
             - name: ANIDL_DIR_CONTENT
               value: /downloads/cruncharr
             - name: ANIDL_DIR_TRASH
