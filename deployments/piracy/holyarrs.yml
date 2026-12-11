@@ -85,8 +85,6 @@ spec:
           volumeMounts:
             - name: config
               mountPath: /config
-            - name: data
-              mountPath: /data
             # Same paths as Sonarr, Radarr, Lidarr and qBittorrent, so no path
             # map and Jellyfin sees the usual names.
             - name: tv
@@ -105,13 +103,6 @@ spec:
         - name: config
           persistentVolumeClaim:
             claimName: holyarrs-config
-        # Left from the trial: a copy of three titles (Cowboy Bebop, Frieren,
-        # "9 (2009)"). Cowboy Bebop and Frieren are still linked here; drop this
-        # mount once they are relinked to /tv.
-        - name: data
-          nfs:
-            server: 192.168.0.29
-            path: /mnt/RAID/docker/media/holyarrs-trial
         - name: tv
           nfs:
             server: 192.168.0.29
