@@ -1,0 +1,306 @@
+# AniList -> HolyArrs: adds the anime on three people's AniList lists to
+# HolyArrs every 12 h, replacing Sonarr's AniList import lists (Sonarr is being
+# retired). CURRENT and PLANNING entries of finished or airing anime; movies to
+# Library folder 4 (/movies), shows to folder 1 (/tv), every season wanted,
+# searched on add. Titles already in HolyArrs or on its Never-add list are left
+# alone and nothing is removed.
+#
+# The API key belongs to the HolyArrs member "anilist_sync", which holds only
+# manage_library; the key has the read and write scopes. Key and AniList user
+# names live in the holyarrs-anilist-sync SealedSecret (sealedsecrets.yaml).
+#
+# Shipped suspended. Dry run by hand first:
+#   kubectl -n piracy create job anilist-dry --from=cronjob/holyarrs-anilist-sync
+#   (with DRY_RUN set to "1" below), then read its log.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: holyarrs-anilist-sync
+  namespace: piracy
+data:
+  anilist-sync.py: |
+    #!/usr/bin/env python3
+    """Add the anime on people's AniList lists to HolyArrs, the way Sonarr's
+    AniList import lists did.
+
+    Taken from each list: entries the person is watching or plans to watch
+    (CURRENT, PLANNING) whose anime has finished airing or is airing (FINISHED,
+    RELEASING). AniList ids map to TMDB/TVDB through Fribb's anime-lists. A MOVIE
+    goes to the anime movies folder, everything else to its show (an OVA, special
+    or season maps to the show it belongs to) in the anime shows folder. Several
+    AniList seasons of one show add the show once, with every season wanted.
+
+    Titles already in HolyArrs and titles on its Never-add list are left alone.
+    Nothing is ever removed or changed.
+
+    Env: HOLYARRS_URL, HOLYARRS_API_KEY, ANILIST_USERS (comma separated),
+    optional SHOW_FOLDER_ID (1), MOVIE_FOLDER_ID (4), FRIBB_CACHE, DRY_RUN=1.
+    """
+    import json
+    import os
+    import sys
+    import time
+    import urllib.error
+    import urllib.request
+
+    ANILIST = "https://graphql.anilist.co"
+    FRIBB = "https://raw.githubusercontent.com/Fribb/anime-lists/master/anime-list-full.json"
+    UA = "holyarrs-anilist-sync"
+    LIST_STATUSES = "[CURRENT, PLANNING]"
+    MEDIA_STATUSES = {"FINISHED", "RELEASING"}
+    QUERY = """query($u: String, $c: Int) {
+      MediaListCollection(userName: $u, type: ANIME, status_in: %s, chunk: $c, perChunk: 500) {
+        hasNextChunk
+        lists { entries { status media { id format status title { romaji english } } } }
+      }
+    }""" % LIST_STATUSES
+
+
+    def http(method, url, body=None, headers=None, timeout=120):
+        h = {"User-Agent": UA, "Accept": "application/json"}
+        h.update(headers or {})
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            h["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data, method=method, headers=h)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                raw = r.read()
+                return r.status, json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as e:
+            raw = e.read()
+            try:
+                return e.code, json.loads(raw)
+            except ValueError:
+                return e.code, {"error": raw.decode(errors="replace")[:200]}
+
+
+    def anilist_entries(user):
+        """AniList media on the user's CURRENT/PLANNING lists that is out or airing."""
+        out, chunk = {}, 1
+        while True:
+            for attempt in range(3):
+                code, d = http("POST", ANILIST, {"query": QUERY, "variables": {"u": user, "c": chunk}})
+                if code != 429:
+                    break
+                time.sleep(65)
+            if code != 200 or d.get("errors"):
+                raise SystemExit(f"AniList {user}: HTTP {code} {d.get('errors') or d}")
+            coll = d["data"]["MediaListCollection"]
+            for lst in coll["lists"]:
+                for e in lst["entries"]:
+                    m = e["media"]
+                    if m["status"] in MEDIA_STATUSES:
+                        out[m["id"]] = m
+            if not coll.get("hasNextChunk"):
+                return list(out.values())
+            chunk += 1
+
+
+    def fribb():
+        path = os.environ.get("FRIBB_CACHE", "/tmp/anime-list-full.json")
+        if not (os.path.exists(path) and time.time() - os.path.getmtime(path) < 86400):
+            req = urllib.request.Request(FRIBB, headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=120) as r:
+                data = r.read()
+            json.loads(data)
+            with open(path + ".tmp", "wb") as f:
+                f.write(data)
+            os.replace(path + ".tmp", path)
+        with open(path) as f:
+            return {e["anilist_id"]: e for e in json.load(f) if e.get("anilist_id")}
+
+
+    def target(media, fm):
+        """What to add for one AniList media: ("movie", [tmdb ids]),
+        ("show", {"tmdb": .., "tvdb": .., "season": n}) or (None, reason)."""
+        if media["format"] == "MUSIC":
+            return None, "music video"
+        e = fm.get(media["id"])
+        if not e:
+            return None, "not in Fribb anime-lists"
+        tm = e.get("themoviedb_id") or {}
+        movies = [str(x) for x in (tm.get("movie") or [])]
+        show = {}
+        if tm.get("tv"):
+            show["tmdb"] = str(tm["tv"])
+        if e.get("tvdb_id"):
+            show["tvdb"] = str(e["tvdb_id"])
+        if show:
+            show["season"] = (e.get("season") or {}).get("tmdb")
+        if media["format"] == "MOVIE" and movies:
+            return "movie", movies
+        if show:
+            return "show", show
+        if movies:
+            return "movie", movies
+        return None, "no TMDB/TVDB id"
+
+
+    def main():
+        dry = "--dry-run" in sys.argv or os.environ.get("DRY_RUN") == "1"
+        base = os.environ["HOLYARRS_URL"].rstrip("/")
+        key = {"X-Api-Key": os.environ["HOLYARRS_API_KEY"]}
+        users = [u.strip() for u in os.environ["ANILIST_USERS"].split(",") if u.strip()]
+        show_folder = int(os.environ.get("SHOW_FOLDER_ID", "1"))
+        movie_folder = int(os.environ.get("MOVIE_FOLDER_ID", "4"))
+
+        def api(method, path, body=None):
+            return http(method, base + path, body, key, timeout=300)
+
+        code, lib = api("GET", "/api/v1/titles")
+        if code != 200:
+            raise SystemExit(f"HolyArrs /titles: HTTP {code} {lib}")
+        have = {}  # ("show"|"movie", "tmdb"|"tvdb", id) -> title
+        for t in lib["titles"]:
+            if t["kind"] in ("show", "movie"):
+                for k in ("tmdb", "tvdb"):
+                    if t["ids"].get(k):
+                        have[(t["kind"], k, str(t["ids"][k]))] = t
+        code, na = api("GET", "/api/v1/never-add")
+        if code != 200:
+            raise SystemExit(f"HolyArrs /never-add: HTTP {code} {na}")
+        never = set()
+        for n in na["never_add"]:
+            for k in ("tmdb", "tvdb"):
+                if (n.get("ids") or {}).get(k):
+                    never.add((n["kind"], k, str(n["ids"][k])))
+
+        fm = fribb()
+        done = {}  # ("show"|"movie", "tmdb"|"tvdb", id) -> outcome earlier in this run
+        totals, failed = {}, 0
+        print(f"{'DRY RUN: ' if dry else ''}AniList -> HolyArrs, users: {len(users)}")
+        for user in users:
+            count = {}
+            rows = []
+            for m in sorted(anilist_entries(user), key=lambda m: (m["title"]["english"] or m["title"]["romaji"]).lower()):
+                name = m["title"]["english"] or m["title"]["romaji"]
+                kind, spec = target(m, fm)
+                label = f"[{m['format']}] {name} (anilist {m['id']})"
+                if kind is None:
+                    rows.append(("unmapped", f"{label}: {spec}"))
+                    continue
+                if kind == "show":
+                    keys = [("show", k, spec[k]) for k in ("tmdb", "tvdb") if k in spec]
+                    ids = " ".join(f"{k}:{spec[k]}" for k in ("tmdb", "tvdb") if k in spec)
+                    items = [(keys, (keys[0][1] + ":" + keys[0][2]), ids, show_folder)]
+                else:
+                    items = [([("movie", "tmdb", i)], "tmdb:" + i, "tmdb:" + i, movie_folder) for i in spec]
+                for keys, lookup, ids, folder in items:
+                    where = f"{label} -> {kind} {ids} folder {folder}"
+                    hit = next((have[k] for k in keys if k in have), None)
+                    if hit:
+                        note = ""
+                        season = spec.get("season") if kind == "show" else None
+                        if season is not None:
+                            s = next((s for s in (hit.get("show") or {}).get("seasons", []) if s["number"] == season), None)
+                            if s and not s.get("keep_up_to_date"):
+                                note = f" (note: season {season} not wanted there)"
+                        rows.append(("already", f"{where}: '{hit['name']}'{note}"))
+                        continue
+                    if any(k in never for k in keys):
+                        rows.append(("never_add", where))
+                        continue
+                    prev = next((done[k] for k in keys if k in done), None)
+                    if prev:
+                        rows.append(("dup", f"{where}: {prev} earlier in this run"))
+                        continue
+                    if dry:
+                        outcome, detail = "to_add", ""
+                    else:
+                        if kind == "show":
+                            body = {"id": lookup, "library_folder_id": folder, "keep_up_to_date": True,
+                                    "seasons": "all", "new_seasons": "all", "episode_order": "absolute",
+                                    "details_source": "tmdb", "search_on_add": True}
+                            code, d = api("POST", "/api/v1/shows", body)
+                        else:
+                            body = {"id": lookup, "library_folder_id": folder, "keep_up_to_date": True,
+                                    "search_on_add": True}
+                            code, d = api("POST", "/api/v1/titles", body)
+                        if code == 201:
+                            outcome, detail = "added", f": '{d['title']['name']}'"
+                        elif code == 409 and d.get("title_id"):
+                            outcome, detail = "already", " (already there, removed or hidden)"
+                        elif code == 409:
+                            outcome, detail = "never_add", f": {d.get('error')}"
+                        else:
+                            outcome, detail = "failed", f": HTTP {code} {d.get('error') or d}"
+                            failed += 1
+                    for k in keys:
+                        done[k] = outcome
+                    rows.append((outcome, where + detail))
+            print(f"\n== {user}")
+            for outcome, text in rows:
+                count[outcome] = count.get(outcome, 0) + 1
+                totals[outcome] = totals.get(outcome, 0) + 1
+                print(f"  {outcome:9} {text}")
+            print(f"  -- {user}: " + ", ".join(f"{k} {v}" for k, v in sorted(count.items())))
+        print("\nTotal: " + ", ".join(f"{k} {v}" for k, v in sorted(totals.items())))
+        return 1 if failed else 0
+
+
+    if __name__ == "__main__":
+        sys.exit(main())
+
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: holyarrs-anilist-sync
+  namespace: piracy
+  labels:
+    app: holyarrs-anilist-sync
+spec:
+  suspend: true
+  schedule: "15 5,17 * * *"
+  timeZone: Europe/Madrid
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      ttlSecondsAfterFinished: 604800
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: sync
+              image: python:3.13-alpine
+              imagePullPolicy: IfNotPresent
+              command: ["python3", "-I", "/script/anilist-sync.py"]
+              env:
+                - name: HOLYARRS_URL
+                  value: "http://holyarrs.piracy.svc.cluster.local:6262"
+                - name: HOLYARRS_API_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: holyarrs-anilist-sync
+                      key: api-key
+                - name: ANILIST_USERS
+                  valueFrom:
+                    secretKeyRef:
+                      name: holyarrs-anilist-sync
+                      key: anilist-users
+                - name: SHOW_FOLDER_ID
+                  value: "1"
+                - name: MOVIE_FOLDER_ID
+                  value: "4"
+                - name: DRY_RUN
+                  value: "0"
+              volumeMounts:
+                - name: script
+                  mountPath: /script
+                  readOnly: true
+              resources:
+                requests:
+                  memory: 128Mi
+                  cpu: 50m
+                limits:
+                  memory: 512Mi
+                  cpu: 500m
+          volumes:
+            - name: script
+              configMap:
+                name: holyarrs-anilist-sync
