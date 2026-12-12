@@ -8,7 +8,9 @@ metadata:
 spec:
     strategy:
         type: RollingUpdate
-    replicas: 1
+    # Retired 2026-12-12: HolyArrs handles subtitles now (Castilian first,
+    # then the subs-ai plugin). Kept at 0 with its data until the cleanup.
+    replicas: 0
     selector:
         matchLabels:
             app: anisub
