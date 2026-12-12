@@ -8,7 +8,8 @@ metadata:
 spec:
     strategy:
         type: Recreate
-    replicas: 1
+    # Scaled to 0 on 2026-12-12: HolyArrs handles music now.
+    replicas: 0
     selector:
         matchLabels:
             app: lidarr
