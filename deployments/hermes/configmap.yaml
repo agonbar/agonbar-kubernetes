@@ -10,21 +10,18 @@ data:
   config.yaml: |
     _config_version: 46
 
-    # Strata (Swift-1.5 Heretic V2 on lamg since 2026-11-14) is the main model since 2026-11-04:
-    # gemma-4-12b picked the wrong tool for status questions at random, Strata
-    # got them right first time. The initContainer re-asserts model.default and
-    # the LiteLLM fallback on every boot, so this seed only matters on a new PVC.
-    # Strata's gateway (:8080) speaks the OpenAI protocol, so hermes reaches it
-    # through its built-in "openai" provider plus OPENAI_BASE_URL.
+    # Qwen4 (qwen4-35b-a3b on work-vm-00's llm-prod) is the main model since
+    # 2026-12-12, Strata before it, gemma-4-12b before that (it picked the wrong
+    # tool for status questions at random). The initContainer re-asserts
+    # model.default and the Strata fallback on every boot, so this seed only
+    # matters on a new PVC. Both endpoints speak the OpenAI protocol, so hermes
+    # reaches them through its built-in "openai" provider plus OPENAI_BASE_URL.
     #
-    # LiteLLM, now only the fallback, speaks it too. Naming a custom provider
-    # under `providers:` and writing the model as `litellm/<model>` does NOT
-    # work: hermes reads the unknown prefix as OpenRouter and 401s.
-    # Zero cost: the fallback is LiteLLM's swift-1.5-27b group (set by the
-    # initContainer), Swift 1.5 on work-vm-00's 3090, then Strata when
-    # work-vm-00 is off, then an error. Never Copilot, OpenRouter or Vertex.
+    # Naming a custom provider under `providers:` and writing the model as
+    # `litellm/<model>` does NOT work: hermes reads the unknown prefix as
+    # OpenRouter and 401s. Zero cost: never Copilot, OpenRouter or Vertex.
     model:
-      default: "swift-1.5-heretic-v2-iq3_s-85g"
+      default: "qwen4-35b-a3b"
       provider: openai
 
     # Auxiliary calls (compression, curation) default to the Nous Portal, which

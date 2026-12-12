@@ -112,15 +112,15 @@ spec:
               # and `hermes skills list` shows the skill as disabled afterwards.
               hermes config set skills.disabled '["obsidian"]'
 
-              # Model: Strata first, LiteLLM's swift-1.5-27b when Strata is
-              # down, overloaded or rate-limited. That group is Swift 1.5 on
-              # work-vm-00's 3090, then Strata again if work-vm-00 is off, and
-              # nothing paid. Strata serves one request at a time, so a slow
-              # answer while a Paperclip run holds it is a queue, not a
-              # failure, and does not trigger the fallback.
-              hermes config set model.default swift-1.5-heretic-v2-iq3_s-85g
+              # Model: Qwen4 (qwen4-35b-a3b) on work-vm-00's 3090 since
+              # 2026-12-12, through llm-prod's NInfer, which wants a key. Strata
+              # on lamg is the fallback when work-vm-00 is off or llm-prod is
+              # down. Strata serves one request at a time, so a slow fallback
+              # answer while a Paperclip run holds it is a queue, not a failure.
+              # Nothing paid.
+              hermes config set model.default qwen4-35b-a3b
               hermes config set fallback_model \
-                '[{"provider":"openai","model":"swift-1.5-27b","base_url":"https://litellm.senseivision.ai/v1","key_env":"LITELLM_API_KEY"}]'
+                '[{"provider":"openai","model":"swift-1.5-heretic-v2-iq3_s-85g","base_url":"http://strata.strata.svc.cluster.local:8080/v1","key_env":"STRATA_API_KEY"}]'
 
               # Thinking high, like pi and Agent Zero: Heretic loops on repeated
               # tool calls without it. hermes_constants.resolve_reasoning_config
@@ -188,19 +188,19 @@ spec:
           image: nousresearch/hermes-agent:v0.23.2@sha256:d6746a084e9341baada483e3d6210444d3c1aeb7c130f0915150065fb2851459
           args: ["gateway", "run"]
           env:
-            # Main model: Strata's in-cluster gateway, which takes no key. The
-            # client still wants one, so it gets a dummy and the LiteLLM key
-            # stays out of Strata's logs.
+            # Main model: Qwen4 on work-vm-00 (llm-prod's NInfer), which needs
+            # its api-key. Pods resolve work-vm-00 through CoreDNS NodeHosts.
             - name: OPENAI_BASE_URL
-              value: http://strata.strata.svc.cluster.local:8080/v1
+              value: http://work-vm-00:8080/v1
             - name: OPENAI_API_KEY
-              value: none
-            # Read by the fallback entry's key_env (see the initContainer).
-            - name: LITELLM_API_KEY
               valueFrom:
                 secretKeyRef:
                   name: hermes-env
-                  key: LITELLM_API_KEY
+                  key: NINFER_API_KEY
+            # Read by the fallback entry's key_env (see the initContainer).
+            # Strata's gateway takes no key; the client still wants one.
+            - name: STRATA_API_KEY
+              value: none
             - name: TELEGRAM_BOT_TOKEN
               valueFrom:
                 secretKeyRef:
