@@ -7,7 +7,7 @@
 # it opens nothing but its web page on 8091, free on every aya node. It must
 # run on an aya node, hence the aya pool selector, same as homeassistant.yaml.
 #
-# nas03 is woken every Sunday by its own RTC alarm (scripts/nas03-mirror.sh);
+# nas03 is woken every Sunday by its own RTC alarm (nas03-mirror.sh, private tooling);
 # the Home Assistant automation on Sunday 03:42 presses Wake as a backup, for
 # when the box was shut down some other way and no alarm got armed.
 apiVersion: v1

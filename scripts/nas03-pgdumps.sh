@@ -8,7 +8,7 @@
 #   ./scripts/nas03-pgdumps.sh run      # pull now, what the 04:30 cron does
 #   ./scripts/nas03-pgdumps.sh status   # last log, newest set, space used
 #
-# Same scheme as nas03-mirror.sh: nas03 pulls over the tailnet with its own key,
+# Same scheme as nas03-mirror.sh (private tooling): nas03 pulls over the tailnet with its own key,
 # which nas02 only lets run `rrsync -ro <the PVC directory>`. The difference is
 # retention. This is not a mirror: there is no --delete, so a file nas02 drops
 # after its 14 days stays on nas03, which prunes by dump time after KEEP_DAYS.

@@ -35,7 +35,7 @@ MONITORS=(
   "backup: dawarich-postgres-backup|26|dawarich|deployments/dawarich"
   # pvc-backup runs 1-3h depending on what changed, so a little more slack.
   "backup: pvc-backup|28|backup|system/snapshots"
-  # nas03 is on only on Sunday night (scripts/nas03-mirror.sh), so a week plus slack.
+  # nas03 is on only on Sunday night (nas03-mirror.sh, private tooling), so a week plus slack.
   "backup: piracy pg dumps on nas03|174|-|-"
   "backup: nas02 mirror on nas03|174|-|-"
   # Not a backup: the daily check of the litellm fork against HA core
