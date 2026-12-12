@@ -414,7 +414,9 @@ data:
         "held_lang_wrong": "auto",  # held, and whisper surely hears another language: no original audio, swap
         "nomatch": "ask",           # no file matched an episode
         "pack_ok": "auto",          # no match, but every file maps 1:1, replaces nothing good, lengths fit: import
-        "wrongseries": "auto",      # the release is another season (arc) of the show: swap
+        "wrongseries": "auto",      # the release is another season (arc) of the show: swap (loop guard below)
+        "wrongseries_dl": "auto",   # same, seen while it still downloads: mark it failed
+        "redundant": "auto",        # every file lands on a slot already holding one with as many points: remove it and its data
         "decision": "notice",       # other needs-a-decision reasons
         "disk": "ask",              # torrents SSD low: delete imported torrents
         "disk_none": "notice",      # torrents SSD low and nothing safe to delete
@@ -423,13 +425,17 @@ data:
     }
 
     # The only calls apply may make: (kind, method, path pattern, body check).
-    SUPERSEDE = {"held_lang_ok", "held_lang_wrong", "pack_ok", "wrongseries"}
+    SUPERSEDE = {"held_lang_ok", "held_lang_wrong", "pack_ok", "wrongseries", "redundant"}
+    SWAP_TYPES = {"wrongseries", "wrongseries_dl"}
+    SWAPS_PER_SLOT_DAY = 3   # past this many automatic swaps of one slot in 24 h, ask: something keeps choosing badly
 
     ALLOW = [
         ("holyarrs", "POST", re.compile(r"^/api/v1/needs-decision/\d+/decide$"),
          lambda b: isinstance(b, dict) and b.get("action") == "turn_down" and set(b) <= {"action", "pack"}),
         ("holyarrs", "POST", re.compile(r"^/api/v1/downloads/\d+/mark-failed$"), lambda b: b is None),
         ("holyarrs", "POST", re.compile(r"^/api/v1/downloads/\d+/resume$"), lambda b: b is None),
+        ("holyarrs", "POST", re.compile(r"^/api/v1/downloads/\d+/remove$"),
+         lambda b: b == {"delete_files": True, "turn_down": True, "search_again": False}),
         ("holyarrs", "POST", re.compile(r"^/api/v1/manual-import$"),
          lambda b: isinstance(b, dict) and set(b) == {"items"} and b["items"] and all(
              {"path", "slot_id", "mode"} <= set(i) <= {"path", "slot_id", "mode", "replace"} and i["mode"] == "copy"
@@ -629,6 +635,13 @@ data:
         return re.sub(r"[^a-z0-9]+", " ", fold(s)).strip()
 
 
+    # Other names releases use for a season, keyed by HolyArrs' season name (normalized).
+    # HolyArrs only has the TMDB name, so a Japanese romanization would slip through.
+    SEASON_ALIASES = {
+        "thousand year blood war": ["sennen kessen hen"],  # Bleach S2, 千年血戦篇 romanized
+    }
+
+
     def wrong_season(release, title, seasons, targets):
         """Name of another season (arc) of the same show that the release names, or None.
         Only real names count: not "Season N", not Specials, not the show's own name, two
@@ -639,7 +652,8 @@ data:
             n = norm(s.get("name") or "")
             if len(n.split()) >= 2 and n != norm(title) and not re.fullmatch(r"(season|temporada) \d+|specials?", n):
                 named[s["number"]] = s["name"]
-        hit = {num for num, name in named.items() if f" {norm(name)} " in r}
+        hit = {num for num, name in named.items()
+               if any(f" {n} " in r for n in [norm(name), *SEASON_ALIASES.get(norm(name), [])])}
         if not hit or hit & targets:
             return None
         return named[min(hit)]
@@ -660,6 +674,39 @@ data:
         if title_id not in _SEASONS:
             _SEASONS[title_id] = get(f"/api/v1/titles/{title_id}/seasons").get("seasons", [])
         return _SEASONS[title_id]
+
+
+    def _try(fn, *a):
+        try:
+            return fn(*a)
+        except Exception as e:
+            return [f"no pude comprobarlo: {str(e)[:80]}"]
+
+
+    def redundant(item, mapping):
+        """Why this download is not redundant, or [] when it is: every file maps to a slot
+        that already holds a file with at least the release's points, so no file fills a gap."""
+        if not mapping:
+            return ["los ficheros no casan uno a uno con los episodios"]
+        rel = next((r for r in get(f"/api/v1/titles/{item['title_id']}/releases?slot_id={item['slot_id']}&limit=500")["releases"]
+                    if r["id"] == item.get("release_id")), None)
+        if rel is None:
+            return ["no encuentro la puntuación del release"]
+        eps = {}
+        for season in {int(re.match(r"S(\d+)", s["label"]).group(1)) for s in (item.get("pack") or [item["episode"]])}:
+            for e in get(f"/api/v1/titles/{item['title_id']}/episodes?season={season}")["episodes"]:
+                for sl in e.get("slots") or []:
+                    eps[sl["id"]] = sl
+        why = []
+        for m in mapping:
+            sl = eps.get(m["slot_id"])
+            if not sl or not sl.get("file_id"):
+                why.append(f"el slot {m['slot_id']} está vacío")
+                continue
+            have = get(f"/api/v1/titles/{item['title_id']}/points?slot={m['slot_id']}").get("points", 0)
+            if have < rel.get("points", 0):
+                why.append(f"el slot {m['slot_id']} tiene {have} puntos y el release {rel.get('points')}")
+        return why
 
 
     def pack_problems(item, mapping):
@@ -711,6 +758,7 @@ data:
         view = get("/api/v1/downloads/view")["downloads"]
         raw = {d["ID"]: d for d in get("/api/v1/downloads")["downloads"]}
         mine = [d for d in view if not d.get("outside")]
+        vby = {d["id"]: d for d in mine}
         nd = get("/api/v1/needs-decision")["items"]
 
         # Seasons still pending per show: needs a decision, or a download not done yet.
@@ -776,6 +824,13 @@ data:
                     # A release of another season (arc) of the show: importing it would
                     # file the wrong episodes, so swapping is the only fix offered.
                     kind, note = "wrongseries", f" Es de «{other}», no de la temporada {', '.join(map(str, sorted(targets)))}."
+                elif mapping and did in vby and not (red := _try(redundant, it, [dict(m) for m in mapping])):
+                    size = vby[did].get("size") or 0
+                    kind = "redundant"
+                    note = f" Todo lo que trae ya está con al menos sus puntos: sobra entera ({gb(size)})."
+                    opts = [{"label": f"quitar la descarga y borrar sus datos ({gb(size)}), rechazando el release",
+                             "calls": [call("POST", f"/api/v1/downloads/{did}/remove",
+                                            {"delete_files": True, "turn_down": True, "search_again": False})]}]
                 elif mapping:
                     try:
                         bad = pack_problems(it, mapping)
@@ -793,7 +848,8 @@ data:
                     else:
                         note = " No lo importo solo: " + "; ".join(bad[:3]) + "."
                 out[key] = {"type": kind, "text": f"{head}: ningún fichero de «{it['release_name']}» casó con un episodio.{note}",
-                            "options": opts, "title_id": it["title_id"]}
+                            "options": opts, "title_id": it["title_id"],
+                            "slots": sorted({it["slot_id"], *(it.get("pack_slot_ids") or [])})}
             else:
                 out[key] = {"type": "decision", "text": f"{head}: necesita una decisión ({reason})", "options": []}
 
@@ -810,6 +866,19 @@ data:
                 "text": f"{what(d)}: descarga parada al {pct(d.get('progress'))}, sin semillas («{d['name']}»)",
                 "options": [{"label": "cambiar de release (la marca como fallida y busca otra)",
                              "calls": [call("POST", f"/api/v1/downloads/{d['id']}/mark-failed")]}]}
+
+        # 2b. A download still running that is another season (arc) of its show.
+        for d in mine:
+            if d["phase"] in ("downloading", "waiting", "stalled", "paused", "queued") and d.get("can_act") and d.get("title_id") and d.get("kind") == "show":
+                other = wrong_season(d["name"], d.get("title") or "", seasons_of(d["title_id"]), seasons(d))
+                if other:
+                    out.pop(f"stalled:dl{d['id']}", None)  # a wrong season is the real problem
+                    out[f"wrong:dl{d['id']}"] = {
+                        "type": "wrongseries_dl", "title_id": d["title_id"],
+                        "slots": sorted({e["slot_id"] for e in d.get("episodes") or []}),
+                        "text": f"{what(d)}: se está bajando «{d['name']}», que es de «{other}», no de la temporada {', '.join(map(str, sorted(seasons(d))))}",
+                        "options": [{"label": "cambiar de release (la marca como fallida, la rechaza y busca otra)",
+                                     "calls": [call("POST", f"/api/v1/downloads/{d['id']}/mark-failed")]}]}
 
         # 3. Paused in the downloader. Not while an earlier season of the show is pending.
         for d in mine:
@@ -916,6 +985,7 @@ data:
         st.setdefault("messages", {})
         st.setdefault("msg_seq", 0)
         st.setdefault("probes", {})
+        st.setdefault("swaps", {})
         for p in st["proposals"].values():  # proposals from before calls had a kind
             for o in p.get("options", []):
                 for c in o["calls"]:
@@ -983,15 +1053,14 @@ data:
             if any(p["status"] in ("pending", "dismissed")
                    or (p["status"] in ("applied", "failed") and now - p.get("closed", 0) < REAPPLY_GRACE_S) for p in same):
                 continue
-            if pol == "auto" and any(p.get("auto") for p in same):
-                pol = "ask"  # it came back after an automatic fix: a person decides now
-            if pol == "auto" and c["type"] == "wrongseries" and any(
-                    p.get("auto") and p.get("type") == "wrongseries" and p.get("title_id") == c.get("title_id")
-                    and now - p.get("closed", 0) < 14 * 86400 for p in props.values()):
-                # A swap already went out for this show and HolyArrs picked another release
-                # of the wrong season: its matching is the problem, not the release.
-                pol = "ask"
-                c = {**c, "text": c["text"] + " Ya cambié de release en esta serie y HolyArrs ha vuelto a elegir otra temporada: hay que corregir cómo casa la serie."}
+            if pol == "auto" and any(p.get("auto") and p.get("type") == c["type"] for p in same):
+                pol = "ask"  # the same fix already ran and the case came back: a person decides now
+            if pol == "auto" and c["type"] in SWAP_TYPES:
+                if any(sum(1 for t in st["swaps"].get(str(sl), []) if now - t < 86400) >= SWAPS_PER_SLOT_DAY for sl in c.get("slots", [])):
+                    # Each swap blocklists a release, so repeats should converge. Three in a
+                    # day on one episode means HolyArrs keeps finding wrong ones: ask.
+                    pol = "ask"
+                    c = {**c, "text": c["text"] + f" Ya van {SWAPS_PER_SLOT_DAY} cambios hoy en estos episodios y sigue eligiendo otra temporada: decide tú."}
             pid = new_id(st, key)
             props[pid] = p = {"key": key, "status": "pending", "created": now, **c}
             if pol == "auto" and c["options"] and all(allowed(x) for x in c["options"][0]["calls"]):
@@ -1001,12 +1070,19 @@ data:
                     continue
                 p["auto"] = True
                 good, results = run_calls(c["options"][0]["calls"], qb)
+                if good and c["type"] in SWAP_TYPES:
+                    for sl in c.get("slots", []):
+                        st["swaps"].setdefault(str(sl), []).append(now)
                 outcome(p, good, results, "a")
                 autos.append(f"{'hecho' if good else 'FALLÓ'} [{pid}] {c['text']} -> {c['options'][0]['label']}")
             else:
                 asks.append(pid)
         for pid in [k for k, p in props.items() if p["status"] not in ("pending", "dismissed") and now - p.get("closed", now) > 30 * 86400]:
             del props[pid]
+        for k in list(st["swaps"]):
+            st["swaps"][k] = [t for t in st["swaps"][k] if now - t < 86400]
+            if not st["swaps"][k]:
+                del st["swaps"][k]
         for k in [k for k, v in st["probes"].items() if now - v.get("at", now) > 30 * 86400]:
             del st["probes"][k]
         for m in [k for k, m in st["messages"].items() if now - m["sent"] > 30 * 86400]:
