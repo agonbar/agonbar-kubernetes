@@ -33,7 +33,7 @@ metadata:
   labels:
     app: strata
 spec:
-  replicas: 1
+  replicas: 0  # parado 2026-12-12 (ADR-8): GPU y RAM de kubernetes-10 para la evaluación de Qwen4; no borrar nada
   strategy:
     type: Recreate  # una GPU y un hostPath
   selector:
