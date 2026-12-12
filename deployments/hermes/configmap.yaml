@@ -711,7 +711,8 @@ data:
                     out = f"No hay propuesta pendiente {argv[1]}."
             else:
                 raise SystemExit(__doc__)
-            save(st)
+            if cmd in ("scan", "apply", "dismiss"):
+                save(st)
         if out:
             print(out)
 
