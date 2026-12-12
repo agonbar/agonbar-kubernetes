@@ -504,6 +504,33 @@ data:
         return f"{n / 1e9:.1f} GB"
 
 
+    def show_of(x):
+        t = x.get("title") or x.get("name")
+        return f"{t} ({x['year']})" if x.get("year") else t
+
+
+    def eps(labels):
+        """S01E28, S01E29, S01E30, S01E40 -> S01E28-E30, E40. Anything else passes through."""
+        by, rest = {}, []
+        for l in labels:
+            m = re.fullmatch(r"S(\d+)E(\d+)", l or "")
+            if m:
+                by.setdefault(m.group(1), set()).add(int(m.group(2)))
+            elif l and l not in rest:
+                rest.append(l)
+        out = []
+        for season, ns in sorted(by.items()):
+            ns, runs = sorted(ns), []
+            for n in ns:
+                if runs and n == runs[-1][1] + 1:
+                    runs[-1][1] = n
+                else:
+                    runs.append([n, n])
+            parts = [f"E{a:02d}" + (f"-E{b:02d}" if b > a else "") for a, b in runs]
+            out.append(f"S{season}" + ", ".join(parts))
+        return ", ".join(out + rest)
+
+
     def what(d):
         t = f"{d.get('title') or d.get('name')}"
         if d.get("year"):
@@ -814,7 +841,8 @@ data:
                                 note += f" Sin audio original ({orig.group(1)})."
                     except Exception as e:  # pod or whisper away: a person decides
                         note = f" (no pude comprobar el audio: {str(e)[:80]})"
-                out[key] = {"type": kind, "text": f"{head}: retenido por el import-check ({why}).{note}", "options": opts}
+                out[key] = {"type": kind, "text": f"{head}: retenido por el import-check ({why}).{note}", "options": opts,
+                            "show": show_of(it), "ep": span, "why": orig.group(1) if orig else ""}
             elif reason.startswith("No file in the download matched"):
                 kind, opts, note = "nomatch", [swap], ""
                 targets = {int(m.group(1)) for s in (pack or [it["episode"]]) if (m := re.match(r"S(\d+)E", s["label"]))}
@@ -848,7 +876,8 @@ data:
                     else:
                         note = " No lo importo solo: " + "; ".join(bad[:3]) + "."
                 out[key] = {"type": kind, "text": f"{head}: ningún fichero de «{it['release_name']}» casó con un episodio.{note}",
-                            "options": opts, "title_id": it["title_id"],
+                            "options": opts, "title_id": it["title_id"], "show": show_of(it), "ep": span,
+                            "why": other or (gb(vby[did].get("size") or 0) if kind == "redundant" else ""),
                             "slots": sorted({it["slot_id"], *(it.get("pack_slot_ids") or [])})}
             else:
                 out[key] = {"type": "decision", "text": f"{head}: necesita una decisión ({reason})", "options": []}
@@ -862,7 +891,7 @@ data:
                 continue
             zero = not d.get("progress") and quiet
             out[f"stalled:dl{d['id']}"] = {
-                "type": "stalled_zero" if zero else "stalled_partial",
+                "type": "stalled_zero" if zero else "stalled_partial", "show": show_of(d), "ep": d.get("covers") or "",
                 "text": f"{what(d)}: descarga parada al {pct(d.get('progress'))}, sin semillas («{d['name']}»)",
                 "options": [{"label": "cambiar de release (la marca como fallida y busca otra)",
                              "calls": [call("POST", f"/api/v1/downloads/{d['id']}/mark-failed")]}]}
@@ -874,7 +903,7 @@ data:
                 if other:
                     out.pop(f"stalled:dl{d['id']}", None)  # a wrong season is the real problem
                     out[f"wrong:dl{d['id']}"] = {
-                        "type": "wrongseries_dl", "title_id": d["title_id"],
+                        "type": "wrongseries_dl", "title_id": d["title_id"], "show": show_of(d), "ep": d.get("covers") or "", "why": other,
                         "slots": sorted({e["slot_id"] for e in d.get("episodes") or []}),
                         "text": f"{what(d)}: se está bajando «{d['name']}», que es de «{other}», no de la temporada {', '.join(map(str, sorted(seasons(d))))}",
                         "options": [{"label": "cambiar de release (la marca como fallida, la rechaza y busca otra)",
@@ -887,7 +916,7 @@ data:
                 earlier = {s for s in pending.get(d.get("title_id"), set()) if mine_s and s < min(mine_s)}
                 blocked = f" (espera: temporada {', '.join(map(str, sorted(earlier)))} pendiente)" if earlier else ""
                 out[f"paused:dl{d['id']}"] = {
-                    "type": "paused_blocked" if earlier else "paused",
+                    "type": "paused_blocked" if earlier else "paused", "show": show_of(d), "ep": d.get("covers") or "",
                     "text": f"{what(d)}: pausada en qBittorrent al {pct(d.get('progress'))}{blocked} («{d['name']}»)",
                     "options": [{"label": "reanudarla", "calls": [call("POST", f"/api/v1/downloads/{d['id']}/resume")]}]}
 
@@ -1020,6 +1049,40 @@ data:
         return "\n".join(lines)
 
 
+    # One line per show and fix in the "Arreglado solo" summary. {why}: the other arc,
+    # the language heard, or the size freed.
+    AUTO_DONE = {
+        "paused": "reanudado",
+        "stalled_zero": "sin semillas, busco otra versión",
+        "held_lang_ok": "importado, Whisper oye el audio original ({why})",
+        "held_lang_wrong": "sin audio original ({why}), busco otra versión",
+        "pack_ok": "pack importado",
+        "wrongseries": "era de «{why}», busco otra versión",
+        "wrongseries_dl": "bajaba «{why}», busco otra versión",
+        "redundant": "descarga sobrante borrada ({why})",
+    }
+
+
+    def render_autos(autos):
+        groups = {}
+        for a in autos:
+            k = (a["good"], a.get("show") or "", a["type"], a.get("why") or "")
+            groups.setdefault(k, []).append(a)
+        lines = []
+        for (good, show, typ, why), items in groups.items():
+            if not show:  # a case built without the short fields: its own text, trimmed
+                lines += [f"• {'' if good else 'FALLÓ '}{a['text'][:160]}" for a in items]
+                continue
+            done = AUTO_DONE.get(typ, items[0]["options"][0]["label"]).format(why=why)
+            e = eps([a.get("ep") for a in items])
+            head = f"{show} {e}".strip()
+            if good:
+                lines.append(f"• {head}: {done}")
+            else:
+                lines.append(f"• FALLÓ {head}: no pude {items[0]['options'][0]['label']} ({', '.join(a['pid'] for a in items)})")
+        return "\n".join(lines)
+
+
     def outcome(p, good, results, opt):
         p["status"], p["closed"], p["applied"] = ("applied" if good else "failed"), time.time(), {"option": opt, "results": results}
         o = p["options"]["ab".index(opt)]
@@ -1066,7 +1129,7 @@ data:
             if pol == "auto" and c["options"] and all(allowed(x) for x in c["options"][0]["calls"]):
                 if os.environ.get("STEWARD_DRY_AUTO"):  # tests: say what auto would do, do nothing
                     del props[pid]
-                    autos.append(f"(simulado) [{pid}] {c['text']} -> {c['options'][0]['label']}")
+                    autos.append({**c, "pid": pid, "good": True})
                     continue
                 p["auto"] = True
                 good, results = run_calls(c["options"][0]["calls"], qb)
@@ -1074,7 +1137,7 @@ data:
                     for sl in c.get("slots", []):
                         st["swaps"].setdefault(str(sl), []).append(now)
                 outcome(p, good, results, "a")
-                autos.append(f"{'hecho' if good else 'FALLÓ'} [{pid}] {c['text']} -> {c['options'][0]['label']}")
+                autos.append({**c, "pid": pid, "good": good})
             else:
                 asks.append(pid)
         for pid in [k for k, p in props.items() if p["status"] not in ("pending", "dismissed") and now - p.get("closed", now) > 30 * 86400]:
@@ -1102,7 +1165,7 @@ data:
             if fixes:
                 out.append("¿Lo arreglo así? Responde «sí 1 3», «sí 2b», «no 2» o «sí a todo», o «sí» citando un caso.")
         if autos:
-            out.append("Arreglado solo: " + " | ".join(autos))
+            out.append(("Arreglado solo (simulado):" if os.environ.get("STEWARD_DRY_AUTO") else "Arreglado solo:") + "\n" + render_autos(autos))
         return "\n\n".join(out)
 
 
