@@ -411,7 +411,7 @@ data:
         "stalled_partial": "ask",   # stalled above 0 %: maybe the last pieces come back
         "held": "ask",              # held by the import-check plugin
         "held_lang_ok": "auto",     # held, but whisper hears the show's original language: import
-        "held_spanish": "auto",     # held, and whisper hears a Spanish dub of an anime: swap
+        "held_lang_wrong": "auto",  # held, and whisper surely hears another language: no original audio, swap
         "nomatch": "ask",           # no file matched an episode
         "pack_ok": "auto",          # no match, but every file maps 1:1, replaces nothing good, lengths fit: import
         "wrongseries": "auto",      # the release is another season (arc) of the show: swap
@@ -423,7 +423,7 @@ data:
     }
 
     # The only calls apply may make: (kind, method, path pattern, body check).
-    SUPERSEDE = {"held_lang_ok", "held_spanish", "pack_ok", "wrongseries"}
+    SUPERSEDE = {"held_lang_ok", "held_lang_wrong", "pack_ok", "wrongseries"}
 
     ALLOW = [
         ("holyarrs", "POST", re.compile(r"^/api/v1/needs-decision/\d+/decide$"),
@@ -557,7 +557,6 @@ data:
     KUBECONFIG = os.environ.get("STEWARD_KUBECONFIG", "/opt/data/.kube/config")
     MEDIA_POD = ("piracy", "deploy/bookorbit")
     WHISPER = os.environ.get("STEWARD_WHISPER", "http://work-vm-00:18911/v1/audio/transcriptions")
-    ANIME_LANGS = {"ja", "ko", "zh"}
     LANG_SURE = 0.85      # one sample this sure decides
     LANG_AGREE = 0.6      # two samples that agree decide when each is this sure, or one is LANG_SURE
     RUNTIME_SLACK = 0.3   # a pack file's length may differ this much from the episode runtime
@@ -748,8 +747,11 @@ data:
                                           {"items": [{"path": files[0][0], "slot_id": it["slot_id"], "mode": "copy"}]})]}
                 kind, note, opts = "held", "", [o for o in (imp, swap) if o]
                 # The import-check could not read the audio language. If the file has one
-                # untagged audio track, whisper listens to it: the show's original
-                # language imports, a Spanish dub of an anime swaps, anything else asks.
+                # untagged audio track, whisper names its language and the track counts as
+                # tagged with it, under the import-check's own rule (wanted() in
+                # holyarrs-import-check/tracks.go): the original language must be among
+                # the audio. Heard surely: the original imports, any other language is a
+                # reject and swaps. Unsure: it stays a review and a person decides.
                 orig = re.search(r"original (\w+)", why)
                 if imp and orig and "sin idioma" in why:
                     try:
@@ -759,8 +761,9 @@ data:
                             note = " Whisper oye: " + ", ".join(f"{l} {p:.2f}" for l, p in samples) + "."
                             if lang == orig.group(1):
                                 kind = "held_lang_ok"
-                            elif lang == "es" and orig.group(1) in ANIME_LANGS:
-                                kind, opts = "held_spanish", [swap]
+                            elif lang:
+                                kind, opts = "held_lang_wrong", [swap]
+                                note += f" Sin audio original ({orig.group(1)})."
                     except Exception as e:  # pod or whisper away: a person decides
                         note = f" (no pude comprobar el audio: {str(e)[:80]})"
                 out[key] = {"type": kind, "text": f"{head}: retenido por el import-check ({why}).{note}", "options": opts}
