@@ -117,10 +117,13 @@ spec:
               # on lamg is the fallback when work-vm-00 is off or llm-prod is
               # down. Strata serves one request at a time, so a slow fallback
               # answer while a Paperclip run holds it is a queue, not a failure.
-              # Nothing paid.
+              # Nothing paid. The fallback must say provider "custom": for a
+              # fallback entry hermes v0.23.2 does not know "openai" and logs
+              # "Fallback to openai failed: provider not configured". Probe it
+              # with `hermes fallback check --live`.
               hermes config set model.default qwen4-35b-a3b
               hermes config set fallback_model \
-                '[{"provider":"openai","model":"swift-1.5-heretic-v2-iq3_s-85g","base_url":"http://strata.strata.svc.cluster.local:8080/v1","key_env":"STRATA_API_KEY"}]'
+                '[{"provider":"custom","model":"swift-1.5-heretic-v2-iq3_s-85g","base_url":"http://strata.strata.svc.cluster.local:8080/v1","key_env":"STRATA_API_KEY"}]'
 
               # Thinking high, like pi and Agent Zero: Heretic loops on repeated
               # tool calls without it. hermes_constants.resolve_reasoning_config
