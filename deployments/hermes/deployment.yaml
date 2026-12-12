@@ -144,6 +144,28 @@ spec:
               # The agent's terminal runs as hermes (10000), not root.
               chown -R 10000:10000 /opt/data/.config/paperclip /opt/data/.config/paseo
 
+              # holyarrs: the media steward. The skill dir stays root-owned so
+              # the agent cannot rewrite the script or its allowlist. The cron
+              # runner only takes scripts from /opt/data/scripts, so it gets a
+              # copy there; with no arguments the script scans. Its key is a
+              # HolyArrs read+write key ("hermes-steward"), no admin.
+              mkdir -p /opt/data/skills/holyarrs /opt/data/scripts /opt/data/holyarrs-steward /opt/data/.config/holyarrs
+              cp /config/holyarrs-skill.md /opt/data/skills/holyarrs/SKILL.md
+              cp /config/holyarrs-steward.py /opt/data/skills/holyarrs/holyarrs-steward.py
+              cp /config/holyarrs-steward.py /opt/data/scripts/holyarrs-steward.py
+              umask 077
+              printf %s "$HOLYARRS_API_KEY" > /opt/data/.config/holyarrs/api-key
+              umask 022
+              chown -R 10000:10000 /opt/data/.config/holyarrs /opt/data/holyarrs-steward
+              # Seeded once: no agent, stdout goes to the Telegram home channel
+              # and an empty scan sends nothing. Script failures stay local
+              # (`hermes cron runs`), so HolyArrs being down is not a message
+              # every 30 minutes.
+              hermes cron list 2>/dev/null | grep -q holyarrs-steward || hermes cron create 'every 30m' \
+                --name holyarrs-steward --no-agent --script holyarrs-steward.py \
+                --deliver telegram --failure-deliver local --no-wrap-response
+              chown -R 10000:10000 /opt/data/cron
+
               # The Paseo MCP was wired here on 2026-11-04 and dropped the same
               # day: with list_agents in reach the model stopped there and never
               # read any thread's activity. `hermes config set` does not prune,
@@ -178,6 +200,11 @@ spec:
                 secretKeyRef:
                   name: hermes-env
                   key: MCP_PASEO_API_KEY
+            - name: HOLYARRS_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hermes-env
+                  key: HOLYARRS_API_KEY
           volumeMounts:
             - name: data
               mountPath: /opt/data
