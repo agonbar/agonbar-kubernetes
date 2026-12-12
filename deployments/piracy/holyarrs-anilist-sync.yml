@@ -9,9 +9,8 @@
 # manage_library; the key has the read and write scopes. Key and AniList user
 # names live in the holyarrs-anilist-sync SealedSecret (sealedsecrets.yaml).
 #
-# Shipped suspended. Dry run by hand first:
-#   kubectl -n piracy create job anilist-dry --from=cronjob/holyarrs-anilist-sync
-#   (with DRY_RUN set to "1" below), then read its log.
+# Runs every third day; lists change rarely. For a dry run, set DRY_RUN to "1"
+# below and run: kubectl -n piracy create job anilist-dry --from=cronjob/holyarrs-anilist-sync
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -252,8 +251,8 @@ metadata:
   labels:
     app: holyarrs-anilist-sync
 spec:
-  suspend: true
-  schedule: "15 5,17 * * *"
+  suspend: false
+  schedule: "15 5 */3 * *"
   timeZone: Europe/Madrid
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3
