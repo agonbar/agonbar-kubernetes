@@ -418,6 +418,7 @@ data:
         "wrongseries_dl": "auto",   # same, seen while it still downloads: mark it failed
         "redundant": "auto",        # every file lands on a slot already holding one with as many points: remove it and its data
         "decision": "notice",       # other needs-a-decision reasons
+        "stuck": "ask",             # swaps keep landing on another arc: stop searching those episodes
         "disk": "ask",              # torrents SSD low: delete imported torrents
         "disk_none": "notice",      # torrents SSD low and nothing safe to delete
         "health": "notice",
@@ -440,6 +441,7 @@ data:
          lambda b: isinstance(b, dict) and set(b) == {"items"} and b["items"] and all(
              {"path", "slot_id", "mode"} <= set(i) <= {"path", "slot_id", "mode", "replace"} and i["mode"] == "copy"
              and isinstance(i.get("replace", False), bool) for i in b["items"])),
+        ("holyarrs", "PUT", re.compile(r"^/api/v1/episodes/\d+$"), lambda b: b == {"keep_up_to_date": False}),
         ("qbit", "POST", re.compile(r"^/api/v2/torrents/delete$"),
          lambda b: isinstance(b, dict) and set(b) == {"hash"} and re.fullmatch(r"[0-9a-f]{40}", b["hash"] or "")),
     ]
@@ -513,7 +515,7 @@ data:
         """S01E28, S01E29, S01E30, S01E40 -> S01E28-E30, E40. Anything else passes through."""
         by, rest = {}, []
         for l in labels:
-            m = re.fullmatch(r"S(\d+)E(\d+)", l or "")
+            m = re.match(r"S(\d+)E(\d+)(?:\s|$)", l or "")
             if m:
                 by.setdefault(m.group(1), set()).add(int(m.group(2)))
             elif l and l not in rest:
@@ -777,7 +779,7 @@ data:
         return bad
 
 
-    def cases(qb, probes=None):
+    def cases(qb, probes=None, swaps=None):
         """Every current case: key -> {type, text, options:[{label, calls}]}.
         `probes` caches the audio-language checks per file across runs."""
         probes = {} if probes is None else probes
@@ -966,6 +968,36 @@ data:
         if n >= 10:
             out[f"subs:{n // 100}"] = {
                 "type": "subs", "text": f"{n} ficheros llevan 3 o más intentos esta semana sin un subtítulo es que pase el corte", "options": []}
+
+        # 6. A show where swapping keeps landing on another arc: SWAPS_PER_SLOT_DAY swaps of
+        # one episode in a day. Another swap would loop, so one case per show asks to stop
+        # searching those episodes (keep_up_to_date false) and drop the wrong downloads.
+        now, stuck = time.time(), {}
+        for key, c in out.items():
+            if c["type"] in SWAP_TYPES and c.get("title_id") and any(
+                    sum(1 for t in (swaps or {}).get(str(sl), []) if now - t < 86400) >= SWAPS_PER_SLOT_DAY for sl in c.get("slots", [])):
+                stuck.setdefault(c["title_id"], []).append(key)
+        for tid, keys in stuck.items():
+            group = [out.pop(k) for k in sorted(keys)]
+            slots = {sl for c in group for sl in c.get("slots", [])}
+            eids = set()
+            # The whole list, not ?season=: the labels follow the show's episode order, which
+            # can differ from the seasons the list files them under (the cause of the loop).
+            for e in get(f"/api/v1/titles/{tid}/episodes")["episodes"]:
+                if any(sl["id"] in slots for sl in e.get("slots") or []):
+                    eids.add(e["id"])
+            if not eids:
+                continue
+            first = group[0]
+            stop = [call("PUT", f"/api/v1/episodes/{e}", {"keep_up_to_date": False}) for e in sorted(eids)]
+            drop = [x for c in group for x in c["options"][0]["calls"]]
+            out[f"stuck:t{tid}"] = {
+                "type": "stuck", "title_id": tid, "slots": sorted(slots), "show": first.get("show"),
+                "ep": eps([c.get("ep") for c in group]), "why": first.get("why"),
+                "text": f"{first.get('show')} {eps([c.get('ep') for c in group])}: cada búsqueda trae «{first.get('why')}» "
+                        f"en vez de estos episodios (ya {SWAPS_PER_SLOT_DAY} cambios hoy). Seguramente HolyArrs numera mal la serie.",
+                "options": [{"label": f"dejar de buscar estos {len(eids)} episodios y quitar las {len(drop)} descargas equivocadas", "calls": stop + drop},
+                            {"label": "cambiar de release otra vez", "calls": drop}]}
         return out
 
 
@@ -1094,7 +1126,7 @@ data:
 
     def scan(st, qb):
         now = time.time()
-        cur = cases(qb, st["probes"])
+        cur = cases(qb, st["probes"], st["swaps"])
         props = st["proposals"]
         for p in props.values():
             if p["status"] in ("pending", "dismissed") and p["key"] not in cur:
@@ -1187,7 +1219,7 @@ data:
         for c in o["calls"]:
             if not allowed(c):
                 return f"Rechazado: {c['method']} {c['path']} no está en la lista permitida."
-        cur = cases(qb, st["probes"]).get(p["key"])
+        cur = cases(qb, st["probes"], st["swaps"]).get(p["key"])
         if cur is None:
             p["status"], p["closed"] = "resolved", time.time()
             return f"El caso {pid} ya no existe; no hago nada."
