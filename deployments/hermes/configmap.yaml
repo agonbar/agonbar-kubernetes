@@ -402,13 +402,19 @@ data:
     EXTRA = re.compile(r"(?i)(?:^|[\s_.\-\[\(])(?:NC(?:OP|ED)\w*|OP\d*|ED\d*|PV\d*|Preview|Menu|Trailer|Sample|Extras?|Specials?|OVA|OAD|SP\d*)(?=$|[\s_.\-\]\)])")
 
     # What the scan does with each case type. Make a type automatic here.
+    # Types in SUPERSEDE also take over a case still pending from before they were
+    # automatic: the old question is closed and the fix applied.
     POLICY = {
         "paused": "auto",           # paused in qBittorrent: resume
         "paused_blocked": "skip",   # paused, but an earlier season of the show is still pending
         "stalled_zero": "auto",     # 0 %, no seeds, no speed for STALL_HOURS: swap the release
         "stalled_partial": "ask",   # stalled above 0 %: maybe the last pieces come back
         "held": "ask",              # held by the import-check plugin
+        "held_lang_ok": "auto",     # held, but whisper hears the show's original language: import
+        "held_spanish": "auto",     # held, and whisper hears a Spanish dub of an anime: swap
         "nomatch": "ask",           # no file matched an episode
+        "pack_ok": "auto",          # no match, but every file maps 1:1, replaces nothing good, lengths fit: import
+        "wrongseries": "auto",      # the release is another season (arc) of the show: swap
         "decision": "notice",       # other needs-a-decision reasons
         "disk": "ask",              # torrents SSD low: delete imported torrents
         "disk_none": "notice",      # torrents SSD low and nothing safe to delete
@@ -417,6 +423,8 @@ data:
     }
 
     # The only calls apply may make: (kind, method, path pattern, body check).
+    SUPERSEDE = {"held_lang_ok", "held_spanish", "pack_ok", "wrongseries"}
+
     ALLOW = [
         ("holyarrs", "POST", re.compile(r"^/api/v1/needs-decision/\d+/decide$"),
          lambda b: isinstance(b, dict) and b.get("action") == "turn_down" and set(b) <= {"action", "pack"}),
@@ -541,6 +549,102 @@ data:
         return items
 
 
+    # Media checks run with the files where they are: `kubectl exec` into a pod that
+    # mounts /downloads and ships a full ffmpeg (bookorbit; cruncharr's ffmpeg has no
+    # wav muxer, HolyArrs has no shell). Paths go in on stdin, never through a shell.
+    KUBECTL = "/usr/local/bin/kubectl"
+    KUBECONFIG = os.environ.get("STEWARD_KUBECONFIG", "/opt/data/.kube/config")
+    MEDIA_POD = ("piracy", "deploy/bookorbit")
+    WHISPER = os.environ.get("STEWARD_WHISPER", "http://work-vm-00:18911/v1/audio/transcriptions")
+    ANIME_LANGS = {"ja", "ko", "zh"}
+    LANG_SURE = 0.85      # one sample this sure decides
+    LANG_AGREE = 0.6      # two samples that agree decide when each is this sure, or one is LANG_SURE
+    RUNTIME_SLACK = 0.3   # a pack file's length may differ this much from the episode runtime
+
+
+    def kexec(script, stdin=b"", timeout=600):
+        import subprocess
+        ns, target = MEDIA_POD
+        r = subprocess.run([KUBECTL, "--kubeconfig", KUBECONFIG, "-n", ns, "exec", "-i", target, "--", "sh", "-c", script],
+                           input=stdin, capture_output=True, timeout=timeout,
+                           env={"PATH": "/usr/bin:/bin", "HOME": "/tmp", "KUBECTL_KUBERC": "false"})
+        if r.returncode != 0:
+            raise RuntimeError(f"media pod: {r.stderr.decode(errors='replace')[-300:]}")
+        return r.stdout
+
+
+    def probe(paths):
+        """path -> {duration, audio: [language tags]} for each file, in one exec."""
+        out = kexec("while IFS= read -r f; do printf '%s\\t' \"$f\"; ffprobe -v error -show_entries "
+                    "format=duration:stream=codec_type:stream_tags=language -of json \"$f\" | tr -d '\\n'; echo; done",
+                    ("\n".join(paths) + "\n").encode())
+        res = {}
+        for line in out.decode(errors="replace").splitlines():
+            path, _, js = line.partition("\t")
+            try:
+                d = json.loads(js)
+            except ValueError:
+                continue
+            res[path] = {"duration": float(d.get("format", {}).get("duration") or 0),
+                         "audio": [(s.get("tags") or {}).get("language", "") for s in d.get("streams", []) if s.get("codec_type") == "audio"]}
+        return res
+
+
+    def spoken(path, start):
+        """(language code, probability) whisper hears in 40 s of the first audio track from `start`."""
+        wav = kexec(f"IFS= read -r f; ffmpeg -v error -ss {int(start)} -t 40 -i \"$f\" -map 0:a:0 -vn -ac 1 -ar 16000 -f wav -",
+                    (path + "\n").encode(), timeout=300)
+        b = "steward" + hashlib.sha1(wav[:64]).hexdigest()
+        body = b"".join([
+            f"--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\n".encode(), wav,
+            f"\r\n--{b}\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\nverbose_json".encode(),
+            f"\r\n--{b}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nauto\r\n--{b}--\r\n".encode()])
+        req = urllib.request.Request(WHISPER, data=body, headers={"Content-Type": f"multipart/form-data; boundary={b}"})
+        with urllib.request.urlopen(req, timeout=180) as r:
+            probs = json.loads(r.read()).get("language_probabilities") or {}
+        if not probs:
+            return None, 0.0
+        lang = max(probs, key=probs.get)
+        return lang, probs[lang]
+
+
+    def audio_language(path, duration, cache):
+        """Spoken language of a file's only audio track: (code or None, [samples]). Cached per path."""
+        if path in cache:
+            return cache[path]["lang"], cache[path]["samples"]
+        s1 = spoken(path, duration * 0.45)
+        samples = [s1]
+        lang = s1[0] if s1[1] >= LANG_SURE else None
+        if lang is None:
+            s2 = spoken(path, duration * 0.65)
+            samples.append(s2)
+            # Both must name the same language, one surely or both fairly.
+            if s1[0] == s2[0] and (s2[1] >= LANG_SURE or min(s1[1], s2[1]) >= LANG_AGREE):
+                lang = s1[0]
+        cache[path] = {"lang": lang, "samples": samples, "at": time.time()}
+        return lang, samples
+
+
+    def norm(s):
+        return re.sub(r"[^a-z0-9]+", " ", fold(s)).strip()
+
+
+    def wrong_season(release, title, seasons, targets):
+        """Name of another season (arc) of the same show that the release names, or None.
+        Only real names count: not "Season N", not Specials, not the show's own name, two
+        words or more. If the release also names a target season, it is not wrong."""
+        r = f" {norm(release)} "
+        named = {}
+        for s in seasons:
+            n = norm(s.get("name") or "")
+            if len(n.split()) >= 2 and n != norm(title) and not re.fullmatch(r"(season|temporada) \d+|specials?", n):
+                named[s["number"]] = s["name"]
+        hit = {num for num, name in named.items() if f" {norm(name)} " in r}
+        if not hit or hit & targets:
+            return None
+        return named[min(hit)]
+
+
     def call(method, path, body=None, kind="holyarrs"):
         return {"kind": kind, "method": method, "path": path, "body": body}
 
@@ -549,8 +653,45 @@ data:
         return {e["season"] for e in d.get("episodes") or [] if e.get("season") is not None}
 
 
-    def cases(qb):
-        """Every current case: key -> {type, text, options:[{label, calls}]}."""
+    _SEASONS = {}
+
+
+    def seasons_of(title_id):
+        if title_id not in _SEASONS:
+            _SEASONS[title_id] = get(f"/api/v1/titles/{title_id}/seasons").get("seasons", [])
+        return _SEASONS[title_id]
+
+
+    def pack_problems(item, mapping):
+        """Reasons a pack import is not safe to do alone; empty when it is. Every file has
+        its own slot (pack_mapping already checked count and 1:1); here: no slot holds a
+        file HolyArrs calls good enough, and each file lasts about the episode's runtime."""
+        eps = {}
+        for season in {int(re.match(r"S(\d+)", s["label"]).group(1)) for s in (item.get("pack") or [item["episode"]])}:
+            for e in get(f"/api/v1/titles/{item['title_id']}/episodes?season={season}")["episodes"]:
+                for sl in e.get("slots") or []:
+                    eps[sl["id"]] = (e, sl)
+        lengths = probe([m["path"] for m in mapping])
+        bad = []
+        for m in mapping:
+            e, sl = eps.get(m["slot_id"], (None, None))
+            if not sl:
+                bad.append(f"slot {m['slot_id']} no encontrado")
+                continue
+            label = f"S{e['season']:02d}E{e['episode']:02d}"
+            if sl.get("file_id") and sl.get("good_enough"):
+                bad.append(f"{label} ya tiene un fichero bueno")
+            want = (e.get("runtime_minutes") or e.get("runtime") or 0) * 60
+            got = (lengths.get(m["path"]) or {}).get("duration", 0)
+            if not want or not got or abs(got - want) > RUNTIME_SLACK * want:
+                bad.append(f"{label} dura {got / 60:.0f} min y el episodio {want / 60:.0f}")
+        return bad
+
+
+    def cases(qb, probes=None):
+        """Every current case: key -> {type, text, options:[{label, calls}]}.
+        `probes` caches the audio-language checks per file across runs."""
+        probes = {} if probes is None else probes
         out = {}
         view = get("/api/v1/downloads/view")["downloads"]
         raw = {d["ID"]: d for d in get("/api/v1/downloads")["downloads"]}
@@ -583,22 +724,54 @@ data:
                                    {"action": "turn_down", "pack": bool(pack)})]}
             if reason.startswith("Held for review by a plugin"):
                 why = reason.split(":", 2)[-1].strip()
-                opts = []
                 files = videos(raw[did]) if did in raw else []
+                imp = None
                 if it.get("episode") and not pack and len(files) == 1:
-                    opts.append({"label": f"importar igualmente {files[0][1]}",
-                                 "calls": [call("POST", "/api/v1/manual-import",
-                                                {"items": [{"path": files[0][0], "slot_id": it["slot_id"], "mode": "copy"}]})]})
-                opts.append(swap)
-                out[key] = {"type": "held", "text": f"{head}: retenido por el import-check ({why})", "options": opts}
+                    imp = {"label": f"importar igualmente {files[0][1]}",
+                           "calls": [call("POST", "/api/v1/manual-import",
+                                          {"items": [{"path": files[0][0], "slot_id": it["slot_id"], "mode": "copy"}]})]}
+                kind, note, opts = "held", "", [o for o in (imp, swap) if o]
+                # The import-check could not read the audio language. If the file has one
+                # untagged audio track, whisper listens to it: the show's original
+                # language imports, a Spanish dub of an anime swaps, anything else asks.
+                orig = re.search(r"original (\w+)", why)
+                if imp and orig and "sin idioma" in why:
+                    try:
+                        pr = probe([files[0][0]]).get(files[0][0])
+                        if pr and len(pr["audio"]) == 1 and pr["audio"][0] in ("", "und"):
+                            lang, samples = audio_language(files[0][0], pr["duration"], probes)
+                            note = " Whisper oye: " + ", ".join(f"{l} {p:.2f}" for l, p in samples) + "."
+                            if lang == orig.group(1):
+                                kind = "held_lang_ok"
+                            elif lang == "es" and orig.group(1) in ANIME_LANGS:
+                                kind, opts = "held_spanish", [swap]
+                    except Exception as e:  # pod or whisper away: a person decides
+                        note = f" (no pude comprobar el audio: {str(e)[:80]})"
+                out[key] = {"type": kind, "text": f"{head}: retenido por el import-check ({why}).{note}", "options": opts}
             elif reason.startswith("No file in the download matched"):
-                opts = [swap]
+                kind, opts, note = "nomatch", [swap], ""
+                targets = {int(m.group(1)) for s in (pack or [it["episode"]]) if (m := re.match(r"S(\d+)E", s["label"]))}
+                other = wrong_season(it["release_name"], it["title"], seasons_of(it["title_id"]), targets)
                 mapping = pack_mapping(it, raw[did]) if did in raw else None
-                if mapping:
+                if other:
+                    # A release of another season (arc) of the show: importing it would
+                    # file the wrong episodes, so swapping is the only fix offered.
+                    kind, note = "wrongseries", f" Es de «{other}», no de la temporada {', '.join(map(str, sorted(targets)))}."
+                elif mapping:
                     first = mapping[0]["path"].rsplit("/", 1)[-1]
-                    opts.append({"label": f"importar los {len(mapping)} ficheros por número de episodio (p. ej. {first} -> {(pack or [it['episode']])[0]['label']})",
-                                 "calls": [call("POST", "/api/v1/manual-import", {"items": mapping})]})
-                out[key] = {"type": "nomatch", "text": f"{head}: ningún fichero de «{it['release_name']}» casó con un episodio", "options": opts}
+                    imp = {"label": f"importar los {len(mapping)} ficheros por número de episodio (p. ej. {first} -> {(pack or [it['episode']])[0]['label']})",
+                           "calls": [call("POST", "/api/v1/manual-import", {"items": mapping})]}
+                    opts = [swap, imp]
+                    try:
+                        bad = pack_problems(it, mapping)
+                    except Exception as e:
+                        bad = [f"no pude comprobarlo: {str(e)[:80]}"]
+                    if not bad:
+                        kind, opts = "pack_ok", [imp, swap]
+                        note = " Cada fichero cae en un episodio distinto, sin pisar ninguno bueno, y las duraciones cuadran."
+                    else:
+                        note = " No lo importo solo: " + "; ".join(bad[:3]) + "."
+                out[key] = {"type": kind, "text": f"{head}: ningún fichero de «{it['release_name']}» casó con un episodio.{note}", "options": opts}
             else:
                 out[key] = {"type": "decision", "text": f"{head}: necesita una decisión ({reason})", "options": []}
 
@@ -714,6 +887,7 @@ data:
         st.setdefault("proposals", {})
         st.setdefault("messages", {})
         st.setdefault("msg_seq", 0)
+        st.setdefault("probes", {})
         for p in st["proposals"].values():  # proposals from before calls had a kind
             for o in p.get("options", []):
                 for c in o["calls"]:
@@ -759,7 +933,7 @@ data:
 
     def scan(st, qb):
         now = time.time()
-        cur = cases(qb)
+        cur = cases(qb, st["probes"])
         props = st["proposals"]
         for p in props.values():
             if p["status"] in ("pending", "dismissed") and p["key"] not in cur:
@@ -770,6 +944,14 @@ data:
             if pol == "skip":
                 continue
             same = [p for p in props.values() if p["key"] == key]
+            # A question still open from before this type was automatic: close it, then
+            # fix it below. Not when the user dismissed it or it was applied recently.
+            pend = [p for p in same if p["status"] == "pending"]
+            if pol == "auto" and c["type"] in SUPERSEDE and pend and not any(
+                    p["status"] == "dismissed" or (p["status"] in ("applied", "failed") and now - p.get("closed", 0) < REAPPLY_GRACE_S)
+                    for p in same):
+                for p in pend:
+                    p["status"], p["closed"] = "superseded", now
             if any(p["status"] in ("pending", "dismissed")
                    or (p["status"] in ("applied", "failed") and now - p.get("closed", 0) < REAPPLY_GRACE_S) for p in same):
                 continue
@@ -790,6 +972,8 @@ data:
                 asks.append(pid)
         for pid in [k for k, p in props.items() if p["status"] not in ("pending", "dismissed") and now - p.get("closed", now) > 30 * 86400]:
             del props[pid]
+        for k in [k for k, v in st["probes"].items() if now - v.get("at", now) > 30 * 86400]:
+            del st["probes"][k]
         for m in [k for k, m in st["messages"].items() if now - m["sent"] > 30 * 86400]:
             del st["messages"][m]
         if not asks and not autos:
@@ -829,7 +1013,7 @@ data:
         for c in o["calls"]:
             if not allowed(c):
                 return f"Rechazado: {c['method']} {c['path']} no está en la lista permitida."
-        cur = cases(qb).get(p["key"])
+        cur = cases(qb, st["probes"]).get(p["key"])
         if cur is None:
             p["status"], p["closed"] = "resolved", time.time()
             return f"El caso {pid} ya no existe; no hago nada."
