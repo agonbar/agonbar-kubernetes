@@ -158,6 +158,9 @@ spec:
               cp /config/holyarrs-steward.py /opt/data/scripts/holyarrs-steward.py
               umask 077
               printf %s "$HOLYARRS_API_KEY" > /opt/data/.config/holyarrs/api-key
+              # qBittorrent, for the disk case: free space, and deleting one
+              # torrent by hash after the user says yes and the hash re-checks.
+              printf %s "$QBIT_PASSWORD" > /opt/data/.config/holyarrs/qbit-password
               umask 022
               chown -R 10000:10000 /opt/data/.config/holyarrs /opt/data/holyarrs-steward
               # Seeded once: no agent, stdout goes to the Telegram home channel
@@ -208,6 +211,11 @@ spec:
                 secretKeyRef:
                   name: hermes-env
                   key: HOLYARRS_API_KEY
+            - name: QBIT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hermes-env
+                  key: QBIT_PASSWORD
           volumeMounts:
             - name: data
               mountPath: /opt/data

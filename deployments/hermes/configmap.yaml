@@ -42,7 +42,7 @@ data:
 
     When the user asks about one of their own projects, hosts, services or past decisions, search the knowledge-vault MCP before you answer and before you reach for the web. That vault is where their infrastructure is written down; the web knows nothing about it. "t480", "nas02", "lamg" and the like are their machines, not products to look up. The `knowledge-vault` skill explains how to use it.
 
-    When the user answers a HolyArrs steward message ("sí 3fa2", "no 3fa2", a yes or no about a download case), use the `holyarrs` skill. It is the only thing you may execute, and only the stored fix of the id they said yes to.
+    When the user answers a HolyArrs steward message ("HolyArrs #N": "sí 1 3", "sí 2b", "no 2", "sí a todo", or a bare sí/no quoting one of its cases), use the `holyarrs` skill and pass the quote and their words to its `reply` command unchanged. It is the only thing you may execute.
 
     When the user asks how a piece of work is going ("¿cómo va X?", "¿esto está?", "¿se ha reiniciado?", "¿qué tengo pendiente?"), look it up before you answer with the agent-status skill: `python3 /opt/data/skills/agent-status/agent-status.py threads <one word of the topic>` for Paseo threads, `issues` for Paperclip. Never guess a status, and never answer from what you remember of an earlier check.
 
@@ -309,95 +309,124 @@ data:
         except OSError as e:  # URLError, timeouts, refused connections
             sys.exit(f"Cannot reach the service ({e}). If it is Paseo, work-vm-00 is off or restarting.")
 
-  # holyarrs: the media steward. A cron job runs the script every 30 minutes
-  # and sends new cases to Telegram; the skill tells the agent to run a
-  # stored fix only when the user says yes to its id.
+  # holyarrs: the media steward. A cron job runs the script every 30 minutes:
+  # it fixes the low-risk cases itself (POLICY in the script) and sends the
+  # rest to Telegram as a numbered message; the skill passes the user's answer
+  # back to the script, which maps the numbers and runs the stored fixes.
   holyarrs-skill.md: |
     ---
     name: holyarrs
-    description: Look after HolyArrs downloads - answer the steward's proposals ("sí <id>", "no <id>"), list what is pending, and apply one stored fix when the user says yes. Use when the user replies to a "HolyArrs, N casos nuevos" message, says sí/no with a short id, or asks what HolyArrs needs from them.
+    description: Look after HolyArrs downloads - pass the user's answers to the steward's "HolyArrs #N" messages ("sí 1 3", "sí 2b", "no 2", "sí a todo", or "sí" quoting a case) to the steward script, and report what it did. Use when the user replies to or talks about a HolyArrs steward message.
     ---
 
     # HolyArrs steward
 
-    Every 30 minutes a script reads HolyArrs and sends the user a Telegram message
-    with new cases. Each case has a short id in brackets and one or two fixes,
-    labelled a and b. Each fix is a list of exact API calls stored with the case.
-    The script is the only way you touch HolyArrs:
+    Every 30 minutes a script reads HolyArrs and qBittorrent. It fixes a few
+    low-risk cases by itself and lists them under "Arreglado solo". The rest it
+    sends as a numbered message, "HolyArrs #N", with a short id in brackets and one
+    or two fixes (a, b) per case. The script decides everything; you only pass the
+    user's answer through:
 
     ```
-    python3 /opt/data/skills/holyarrs/holyarrs-steward.py list              # pending cases
-    python3 /opt/data/skills/holyarrs/holyarrs-steward.py show <id>         # one case and its exact calls
-    python3 /opt/data/skills/holyarrs/holyarrs-steward.py apply <id> [a|b]  # run that stored fix
-    python3 /opt/data/skills/holyarrs/holyarrs-steward.py dismiss <id>      # do not propose it again
+    python3 /opt/data/skills/holyarrs/holyarrs-steward.py reply "<QUOTED>" "<ANSWER>"
     ```
+
+    - `<QUOTED>`: the text inside `[Replying to: "..."]` at the top of the user's
+      message, exactly as it is. Empty string `""` when there is none.
+    - `<ANSWER>`: the user's own words, exactly as they wrote them.
+
+    The script maps the numbers through the stored message, runs or discards the
+    cases, and answers in Spanish. Pass its answer on as it is: "Hecho", "Falló"
+    with the error, "Descartado", or its question (which message, a or b). Never
+    work out the numbers or ids yourself, and never add an option the case does
+    not have.
 
     ## Rules
 
-    - This skill is the one exception to "you never execute": you may run `apply`,
-      and only after the user said yes to that id in their own message.
-    - "sí 3fa2", "vale 3fa2", "dale 3fa2 b": run `apply 3fa2` with the letter if
-      they gave one. When the case has two fixes and they gave no letter, show both
-      and ask which. Never pick one for them.
-    - "no 3fa2", "déjalo 3fa2": run `dismiss 3fa2`.
-    - A yes without an id: run `list`. If exactly one case is pending, confirm it by
-      id before applying. If there are several, ask which.
-    - A case without fixes is a notice. Tell the user what it says; there is nothing
-      to apply.
-    - Never call the HolyArrs API another way (curl, kubectl, MCP), never invent a
-      fix that is not in the case, and never edit the case. If the user wants
-      something the case does not offer, say so and leave it to them.
-    - Report `apply`'s answer as it is: "Hecho" with what changed, or "Falló" with
-      the HTTP error. If it says the case changed or no longer exists, say that.
+    - This skill is the one exception to "you never execute": `reply` may change
+      HolyArrs and delete torrents, and only for an answer the user wrote.
+    - Only call `reply` when the user is answering a HolyArrs message: sí/no with
+      numbers, ids or "a todo", or a bare sí/no quoting a HolyArrs case.
+    - When the script asks something (which message, a or b), ask the user and run
+      `reply` again with their new answer and the same quote.
+    - Never call the HolyArrs or qBittorrent APIs another way (curl, kubectl, MCP).
 
-    Answer in Spanish, short.
+    Other commands: `list` (pending cases), `show <id>` (a case and its exact
+    calls). Answer in Spanish, short.
 
   holyarrs-steward.py: |
     #!/usr/bin/env python3
-    """HolyArrs steward: finds stuck downloads and proposes fixes, applies one on request.
+    """HolyArrs steward: finds stuck downloads, fixes the low-risk ones, asks about the rest.
 
-        holyarrs-steward.py scan              print new proposals (empty when none)
-        holyarrs-steward.py list              pending proposals
-        holyarrs-steward.py show ID           one proposal with its exact calls
+        holyarrs-steward.py scan                      new cases as one numbered message (empty when none)
+        holyarrs-steward.py reply QUOTE TEXT          act on the user's answer to a message
+        holyarrs-steward.py list                      pending cases
+        holyarrs-steward.py show ID                   one case with its exact calls
         holyarrs-steward.py apply ID [a|b] [--dry-run]
         holyarrs-steward.py dismiss ID
 
-    `scan` is deterministic: it reads HolyArrs, builds one proposal per case with
-    the exact API calls of each fix, and stores it. `apply` runs only the stored
-    calls of one option, after checking the case is still there with the same
-    calls and that every call is on the allowlist below. Nothing else is reachable.
+    `scan` reads HolyArrs and qBittorrent and builds one case per problem with the
+    exact calls of each fix. POLICY says per case type whether the scan applies the
+    fix itself (auto), asks (ask), only reports (notice) or stays quiet (skip). An
+    auto case is applied at most once per case key; if it comes back, it asks.
+    `reply` maps "sí 1 3", "sí 2b", "no 2", "sí a todo" through the stored message
+    (the quote names it), never through the model. Every call goes through ALLOW and
+    the case is recomputed first; a delete re-checks each torrent before deleting.
     """
     import fcntl
     import hashlib
     import json
+    import math
     import os
     import re
     import sys
     import time
+    import unicodedata
     import urllib.error
+    import urllib.parse
     import urllib.request
     from datetime import datetime, timedelta, timezone
 
     BASE = os.environ.get("HOLYARRS_URL", "http://holyarrs.piracy.svc.cluster.local:6262")
     KEY_FILE = os.environ.get("HOLYARRS_KEY_FILE", "/opt/data/.config/holyarrs/api-key")
+    QBIT = os.environ.get("QBIT_URL", "http://qbittorrent.piracy.svc.cluster.local:8080")
+    QBIT_USER = "admin"
+    QBIT_PASS_FILE = os.environ.get("QBIT_PASS_FILE", "/opt/data/.config/holyarrs/qbit-password")
     STATE = os.environ.get("STEWARD_STATE", "/opt/data/holyarrs-steward/state.json")
 
-    STALL_HOURS = 24          # a download with no seeds and no speed this long is stuck
-    REAPPLY_GRACE_S = 3600    # after an apply, the same case is not proposed again for an hour
+    STALL_HOURS = 24          # no seeds and no speed this long is a stall
+    REAPPLY_GRACE_S = 3600    # after an apply, the same case is not raised again for an hour
+    DISK_MIN_FREE_GB = float(os.environ.get("STEWARD_DISK_MIN_GB", "30"))  # torrents SSD (200 GB)
+    DISK_MAX_LIST = 20
     VIDEO = (".mkv", ".mp4", ".avi", ".m4v", ".ts", ".webm")
     EXTRA = re.compile(r"(?i)(?:^|[\s_.\-\[\(])(?:NC(?:OP|ED)\w*|OP\d*|ED\d*|PV\d*|Preview|Menu|Trailer|Sample|Extras?|Specials?|OVA|OAD|SP\d*)(?=$|[\s_.\-\]\)])")
 
-    # The only calls apply may make. Each entry: method, path pattern, body check.
+    # What the scan does with each case type. Make a type automatic here.
+    POLICY = {
+        "paused": "auto",           # paused in qBittorrent: resume
+        "paused_blocked": "skip",   # paused, but an earlier season of the show is still pending
+        "stalled_zero": "auto",     # 0 %, no seeds, no speed for STALL_HOURS: swap the release
+        "stalled_partial": "ask",   # stalled above 0 %: maybe the last pieces come back
+        "held": "ask",              # held by the import-check plugin
+        "nomatch": "ask",           # no file matched an episode
+        "decision": "notice",       # other needs-a-decision reasons
+        "disk": "ask",              # torrents SSD low: delete imported torrents
+        "disk_none": "notice",      # torrents SSD low and nothing safe to delete
+        "health": "notice",
+        "subs": "notice",
+    }
+
+    # The only calls apply may make: (kind, method, path pattern, body check).
     ALLOW = [
-        ("POST", re.compile(r"^/api/v1/needs-decision/\d+/decide$"),
+        ("holyarrs", "POST", re.compile(r"^/api/v1/needs-decision/\d+/decide$"),
          lambda b: isinstance(b, dict) and b.get("action") == "turn_down" and set(b) <= {"action", "pack"}),
-        ("POST", re.compile(r"^/api/v1/downloads/\d+/mark-failed$"), lambda b: b is None),
-        ("POST", re.compile(r"^/api/v1/downloads/\d+/resume$"), lambda b: b is None),
-        ("POST", re.compile(r"^/api/v1/downloads/\d+/remove$"),
-         lambda b: isinstance(b, dict) and set(b) <= {"delete_files", "turn_down", "search_again"}),
-        ("POST", re.compile(r"^/api/v1/manual-import$"),
+        ("holyarrs", "POST", re.compile(r"^/api/v1/downloads/\d+/mark-failed$"), lambda b: b is None),
+        ("holyarrs", "POST", re.compile(r"^/api/v1/downloads/\d+/resume$"), lambda b: b is None),
+        ("holyarrs", "POST", re.compile(r"^/api/v1/manual-import$"),
          lambda b: isinstance(b, dict) and set(b) == {"items"} and b["items"] and all(
              set(i) == {"path", "slot_id", "mode"} and i["mode"] == "copy" for i in b["items"])),
+        ("qbit", "POST", re.compile(r"^/api/v2/torrents/delete$"),
+         lambda b: isinstance(b, dict) and set(b) == {"hash"} and re.fullmatch(r"[0-9a-f]{40}", b["hash"] or "")),
     ]
 
 
@@ -426,6 +455,24 @@ data:
         return body
 
 
+    class Qbit:
+        def __init__(self):
+            with open(QBIT_PASS_FILE) as f:
+                pw = f.read().strip()
+            self.op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
+            self.op.addheaders = [("Referer", QBIT), ("Origin", QBIT)]
+            self.op.open(QBIT + "/api/v2/auth/login",
+                         urllib.parse.urlencode({"username": QBIT_USER, "password": pw}).encode(), timeout=30).read()
+
+        def get(self, path):
+            with self.op.open(QBIT + path, timeout=60) as r:
+                return json.loads(r.read())
+
+        def post(self, path, form):
+            with self.op.open(QBIT + path, urllib.parse.urlencode(form).encode(), timeout=60) as r:
+                return r.status
+
+
     def ago(ts):
         if not ts:
             return 0
@@ -433,8 +480,16 @@ data:
         return (datetime.now(timezone.utc) - t).total_seconds()
 
 
+    def pct(p):
+        """Floored, so 99.92 % never reads as 100 %."""
+        return f"{math.floor((p or 0) * 1000) / 10:g} %"
+
+
+    def gb(n):
+        return f"{n / 1e9:.1f} GB"
+
+
     def what(d):
-        """Title line of a download from the view: 'Bleach (2004) S01E27-E40'."""
         t = f"{d.get('title') or d.get('name')}"
         if d.get("year"):
             t += f" ({d['year']})"
@@ -444,7 +499,6 @@ data:
 
 
     def ep_of(name):
-        """(season or None, episode) from a file name, or None."""
         m = re.search(r"[Ss](\d{1,2})[Ee](\d{1,3})(?!\d)", name)
         if m:
             return int(m.group(1)), int(m.group(2))
@@ -454,7 +508,6 @@ data:
 
 
     def videos(raw):
-        """Video files of a download (raw /downloads row), extras dropped, full paths."""
         out = []
         for f in raw.get("FilesSeen") or []:
             base = f["name"].rsplit("/", 1)[-1]
@@ -464,7 +517,7 @@ data:
 
 
     def pack_mapping(item, raw):
-        """Map every pack episode to exactly one file, or None when it is not 1:1."""
+        """Map every pack episode to exactly one numbered file, or None when it is not 1:1."""
         slots = item.get("pack") or [item["episode"]]
         by_ep = {}
         for path, base, _ in videos(raw):
@@ -488,15 +541,32 @@ data:
         return items
 
 
-    def cases():
-        """Every current case: key -> {text, options:[{label, calls}]}."""
+    def call(method, path, body=None, kind="holyarrs"):
+        return {"kind": kind, "method": method, "path": path, "body": body}
+
+
+    def seasons(d):
+        return {e["season"] for e in d.get("episodes") or [] if e.get("season") is not None}
+
+
+    def cases(qb):
+        """Every current case: key -> {type, text, options:[{label, calls}]}."""
         out = {}
         view = get("/api/v1/downloads/view")["downloads"]
         raw = {d["ID"]: d for d in get("/api/v1/downloads")["downloads"]}
-        vby = {d["id"]: d for d in view if not d.get("outside")}
+        mine = [d for d in view if not d.get("outside")]
+        nd = get("/api/v1/needs-decision")["items"]
+
+        # Seasons still pending per show: needs a decision, or a download not done yet.
+        pending = {}
+        for it in nd:
+            if it.get("episode"):
+                pending.setdefault(it["title_id"], set()).add(it["episode"]["season"])
+        for d in mine:
+            if d["phase"] not in ("done", "failed") and d.get("title_id"):
+                pending.setdefault(d["title_id"], set()).update(seasons(d))
 
         # 1. Needs a decision, one case per download (or per slot without one).
-        nd = get("/api/v1/needs-decision")["items"]
         seen = set()
         for it in nd:
             did = it.get("download_id")
@@ -504,61 +574,92 @@ data:
             if key in seen:
                 continue
             seen.add(key)
-            label = it["episode"]["label"] if it.get("episode") else ""
             pack = it.get("pack") or []
-            span = f"{pack[0]['label']}-{pack[-1]['label']}" if len(pack) > 1 else label
+            span = f"{pack[0]['label']}-{pack[-1]['label']}" if len(pack) > 1 else (it["episode"]["label"] if it.get("episode") else "")
             head = f"{it['title']} ({it['year']}) {span}".strip()
             reason = it["reason"]
             swap = {"label": "cambiar de release (rechaza esta y busca otra)",
-                    "calls": [{"method": "POST", "path": f"/api/v1/needs-decision/{it['slot_id']}/decide",
-                               "body": {"action": "turn_down", "pack": bool(pack)}}]}
+                    "calls": [call("POST", f"/api/v1/needs-decision/{it['slot_id']}/decide",
+                                   {"action": "turn_down", "pack": bool(pack)})]}
             if reason.startswith("Held for review by a plugin"):
                 why = reason.split(":", 2)[-1].strip()
                 opts = []
                 files = videos(raw[did]) if did in raw else []
                 if it.get("episode") and not pack and len(files) == 1:
                     opts.append({"label": f"importar igualmente {files[0][1]}",
-                                 "calls": [{"method": "POST", "path": "/api/v1/manual-import",
-                                            "body": {"items": [{"path": files[0][0], "slot_id": it["slot_id"], "mode": "copy"}]}}]})
+                                 "calls": [call("POST", "/api/v1/manual-import",
+                                                {"items": [{"path": files[0][0], "slot_id": it["slot_id"], "mode": "copy"}]})]})
                 opts.append(swap)
-                out[key] = {"text": f"{head}: retenido por el import-check ({why})", "options": opts}
+                out[key] = {"type": "held", "text": f"{head}: retenido por el import-check ({why})", "options": opts}
             elif reason.startswith("No file in the download matched"):
                 opts = [swap]
                 mapping = pack_mapping(it, raw[did]) if did in raw else None
                 if mapping:
                     first = mapping[0]["path"].rsplit("/", 1)[-1]
                     opts.append({"label": f"importar los {len(mapping)} ficheros por número de episodio (p. ej. {first} -> {(pack or [it['episode']])[0]['label']})",
-                                 "calls": [{"method": "POST", "path": "/api/v1/manual-import", "body": {"items": mapping}}]})
-                out[key] = {"text": f"{head}: ningún fichero de «{it['release_name']}» casó con un episodio", "options": opts}
+                                 "calls": [call("POST", "/api/v1/manual-import", {"items": mapping})]})
+                out[key] = {"type": "nomatch", "text": f"{head}: ningún fichero de «{it['release_name']}» casó con un episodio", "options": opts}
             else:
-                out[key] = {"text": f"{head}: necesita una decisión ({reason})", "options": []}
+                out[key] = {"type": "decision", "text": f"{head}: necesita una decisión ({reason})", "options": []}
 
-        # 2. Stuck downloads: HolyArrs says stalled, or no seeds and no speed for a day.
-        for d in vby.values():
-            stuck = d["phase"] == "stalled" or (
-                d["phase"] == "downloading" and d.get("progress", 0) < 1 and not d.get("speed")
-                and not d.get("seeds_total") and ago(d.get("started_at")) > STALL_HOURS * 3600)
-            if stuck and d.get("can_act"):
-                out[f"stalled:dl{d['id']}"] = {
-                    "text": f"{what(d)}: descarga parada al {d.get('progress', 0):.0%}, sin semillas («{d['name']}»)",
-                    "options": [{"label": "cambiar de release (la marca como fallida y busca otra)",
-                                 "calls": [{"method": "POST", "path": f"/api/v1/downloads/{d['id']}/mark-failed", "body": None}]}]}
+        # 2. Stalls: HolyArrs says stalled, or no seeds and no speed for a day.
+        for d in mine:
+            if not d.get("can_act"):
+                continue
+            quiet = not d.get("speed") and not d.get("seeds_total") and ago(d.get("started_at")) > STALL_HOURS * 3600
+            if not (d["phase"] == "stalled" or (d["phase"] == "downloading" and d.get("progress", 0) < 1 and quiet)):
+                continue
+            zero = not d.get("progress") and quiet
+            out[f"stalled:dl{d['id']}"] = {
+                "type": "stalled_zero" if zero else "stalled_partial",
+                "text": f"{what(d)}: descarga parada al {pct(d.get('progress'))}, sin semillas («{d['name']}»)",
+                "options": [{"label": "cambiar de release (la marca como fallida y busca otra)",
+                             "calls": [call("POST", f"/api/v1/downloads/{d['id']}/mark-failed")]}]}
 
-        # 3. Paused in the downloader by someone: HolyArrs waits forever.
-        for d in vby.values():
+        # 3. Paused in the downloader. Not while an earlier season of the show is pending.
+        for d in mine:
             if d["phase"] == "paused" and d.get("can_act"):
+                mine_s = seasons(d)
+                earlier = {s for s in pending.get(d.get("title_id"), set()) if mine_s and s < min(mine_s)}
+                blocked = f" (espera: temporada {', '.join(map(str, sorted(earlier)))} pendiente)" if earlier else ""
                 out[f"paused:dl{d['id']}"] = {
-                    "text": f"{what(d)}: pausada en qBittorrent al {d.get('progress', 0):.0%} («{d['name']}»)",
-                    "options": [{"label": "reanudarla",
-                                 "calls": [{"method": "POST", "path": f"/api/v1/downloads/{d['id']}/resume", "body": None}]}]}
+                    "type": "paused_blocked" if earlier else "paused",
+                    "text": f"{what(d)}: pausada en qBittorrent al {pct(d.get('progress'))}{blocked} («{d['name']}»)",
+                    "options": [{"label": "reanudarla", "calls": [call("POST", f"/api/v1/downloads/{d['id']}/resume")]}]}
 
-        # 4. Health checks that are not ok (disk space included): notice only.
+        # 4. Torrents SSD. Delete candidates: HolyArrs downloads already imported (done)
+        # that are still in qBittorrent and complete. Imports are copies (the SSD and the
+        # library are different disks), so a delete frees the SSD and loses nothing.
+        free = qb.get("/api/v2/sync/maindata")["server_state"]["free_space_on_disk"]
+        if free < DISK_MIN_FREE_GB * 1e9:
+            tors = {t["hash"].lower(): t for t in qb.get("/api/v2/torrents/info")}
+            owner = {d["hash"].lower(): d for d in mine if d.get("hash")}
+            use = {}
+            for h, t in tors.items():
+                d = owner.get(h)
+                k = {"needs_a_decision": "esperando decisión", "done": "ya importado"}.get(d["phase"], "de HolyArrs en curso") if d else f"de {t['category'] or 'sin categoría'}"
+                use[k] = use.get(k, 0) + (t["size"] if t["progress"] >= 1 else t["downloaded"])
+            usage = ", ".join(f"{gb(v)} {k}" for k, v in sorted(use.items(), key=lambda x: -x[1]))
+            cand = sorted((tors[h] for h, d in owner.items() if d["phase"] == "done" and h in tors and tors[h]["progress"] >= 1),
+                          key=lambda t: -t["size"])[:DISK_MAX_LIST]
+            head = f"SSD de torrents con {gb(free)} libres (aviso por debajo de {DISK_MIN_FREE_GB:g} GB). Ocupan: {usage}"
+            if cand:
+                names = "; ".join(f"{t['name'][:60]} ({gb(t['size'])})" for t in cand)
+                out["disk:" + hashlib.sha1(",".join(sorted(t["hash"].lower() for t in cand)).encode()).hexdigest()[:8]] = {
+                    "type": "disk",
+                    "text": head,
+                    "options": [{"label": f"borrar {len(cand)} torrents ya importados, {gb(sum(t['size'] for t in cand))}: {names}",
+                                 "calls": [call("POST", "/api/v2/torrents/delete", {"hash": t["hash"].lower()}, "qbit") for t in cand]}]}
+            else:
+                out["disk:none"] = {"type": "disk_none", "text": head + ". No hay torrents ya importados que borrar.", "options": []}
+
+        # 5. Health checks that are not ok.
         for c in get("/api/v1/health/checks")["checks"]:
             if c["state"] != "ok":
                 out[f"health:{c['key']}:{c['state']}"] = {
-                    "text": f"aviso de salud {c['subject']}: {c['state']} {c['message']}".strip(), "options": []}
+                    "type": "health", "text": f"aviso de salud {c['subject']}: {c['state']} {c['message']}".strip(), "options": []}
 
-        # 5. Subtitles: files that missed the pass mark three times or more this week.
+        # 6. Subtitles: files that missed the pass mark three times or more this week.
         since = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%d")
         tries = {}
         for page in range(10):
@@ -571,16 +672,53 @@ data:
         n = sum(1 for v in tries.values() if v >= 3)
         if n >= 10:
             out[f"subs:{n // 100}"] = {
-                "text": f"{n} ficheros llevan 3 o más intentos esta semana sin un subtítulo es que pase el corte", "options": []}
+                "type": "subs", "text": f"{n} ficheros llevan 3 o más intentos esta semana sin un subtítulo es que pase el corte", "options": []}
         return out
+
+
+    def allowed(c):
+        return any(c["kind"] == k and c["method"] == m and rx.match(c["path"]) and ok(c["body"]) for k, m, rx, ok in ALLOW)
+
+
+    def run_calls(calls, qb):
+        """Run calls in order; a torrent delete re-checks its hash first. Stops at the first failure."""
+        results, good = [], True
+        owner = None
+        for c in calls:
+            if c["kind"] == "qbit":
+                if owner is None:
+                    owner = {d["hash"].lower(): d for d in get("/api/v1/downloads/view")["downloads"] if d.get("hash") and not d.get("outside")}
+                h = c["body"]["hash"]
+                t = qb.get("/api/v2/torrents/info?hashes=" + h)
+                d = owner.get(h)
+                if not t or t[0]["progress"] < 1 or not d or d["phase"] != "done":
+                    results.append({"call": c, "status": "saltado", "body": "ya no está, o no está importado y completo"})
+                    continue
+                status = qb.post("/api/v2/torrents/delete", {"hashes": h, "deleteFiles": "true"})
+                results.append({"call": c, "status": status, "body": t[0]["name"]})
+            else:
+                status, body = api(c["method"], c["path"], c["body"])
+                results.append({"call": c, "status": status, "body": body})
+            if isinstance(status, int) and status >= 300:
+                good = False
+                break
+        return good, results
 
 
     def load():
         try:
             with open(STATE) as f:
-                return json.load(f)
+                st = json.load(f)
         except FileNotFoundError:
-            return {"proposals": {}}
+            st = {}
+        st.setdefault("proposals", {})
+        st.setdefault("messages", {})
+        st.setdefault("msg_seq", 0)
+        for p in st["proposals"].values():  # proposals from before calls had a kind
+            for o in p.get("options", []):
+                for c in o["calls"]:
+                    c.setdefault("kind", "holyarrs")
+        return st
 
 
     def save(st):
@@ -594,93 +732,210 @@ data:
         n = 4
         while True:
             pid = hashlib.sha1(f"{key}{time.time()}".encode()).hexdigest()[:n]
-            if pid not in st["proposals"]:
+            if pid not in st["proposals"] and not pid.isdigit():
                 return pid
             n += 1
 
 
-    def render(pid, p, calls=False):
-        lines = [f"[{pid}] {p['text']}"]
+    def render(pid, p, num=None, calls=False):
+        lines = [f"{str(num) + '. ' if num else ''}[{pid}] {p['text']}"]
         for i, o in enumerate(p["options"]):
-            lines.append(f"  {'ab'[i]}) {o['label']}")
+            lines.append(f"   {'ab'[i]}) {o['label']}")
             if calls:
                 for c in o["calls"]:
                     body = json.dumps(c["body"], ensure_ascii=False) if c["body"] is not None else ""
-                    lines.append(f"     {c['method']} {c['path']} {body[:300]}{'...' if len(body) > 300 else ''}")
+                    lines.append(f"      {c['method']} {c['path']} {body[:300]}{'...' if len(body) > 300 else ''}")
         return "\n".join(lines)
 
 
-    def scan(st):
+    def outcome(p, good, results, opt):
+        p["status"], p["closed"], p["applied"] = ("applied" if good else "failed"), time.time(), {"option": opt, "results": results}
+        o = p["options"]["ab".index(opt)]
+        lines = [f"{'Hecho' if good else 'Falló'}: {p['text']} -> {o['label']}"]
+        for r in results:
+            lines.append(f"  {r['status']} {json.dumps(r['body'], ensure_ascii=False)[:300]}")
+        return "\n".join(lines)
+
+
+    def scan(st, qb):
         now = time.time()
-        cur = cases()
+        cur = cases(qb)
         props = st["proposals"]
-        for pid, p in props.items():
+        for p in props.values():
             if p["status"] in ("pending", "dismissed") and p["key"] not in cur:
                 p["status"], p["closed"] = "resolved", now
-        fresh = []
+        asks, autos = [], []
         for key, c in cur.items():
-            blocking = [p for p in props.values() if p["key"] == key and (
-                p["status"] in ("pending", "dismissed")
-                or (p["status"] in ("applied", "failed") and now - p.get("closed", 0) < REAPPLY_GRACE_S))]
-            if blocking:
+            pol = POLICY.get(c["type"], "ask")
+            if pol == "skip":
                 continue
+            same = [p for p in props.values() if p["key"] == key]
+            if any(p["status"] in ("pending", "dismissed")
+                   or (p["status"] in ("applied", "failed") and now - p.get("closed", 0) < REAPPLY_GRACE_S) for p in same):
+                continue
+            if pol == "auto" and any(p.get("auto") for p in same):
+                pol = "ask"  # it came back after an automatic fix: a person decides now
             pid = new_id(st, key)
-            props[pid] = {"key": key, "status": "pending", "created": now, **c}
-            fresh.append(pid)
-        # Keep the file small: closed proposals older than 30 days go.
+            props[pid] = p = {"key": key, "status": "pending", "created": now, **c}
+            if pol == "auto" and c["options"] and all(allowed(x) for x in c["options"][0]["calls"]):
+                if os.environ.get("STEWARD_DRY_AUTO"):  # tests: say what auto would do, do nothing
+                    del props[pid]
+                    autos.append(f"(simulado) [{pid}] {c['text']} -> {c['options'][0]['label']}")
+                    continue
+                p["auto"] = True
+                good, results = run_calls(c["options"][0]["calls"], qb)
+                outcome(p, good, results, "a")
+                autos.append(f"{'hecho' if good else 'FALLÓ'} [{pid}] {c['text']} -> {c['options'][0]['label']}")
+            else:
+                asks.append(pid)
         for pid in [k for k, p in props.items() if p["status"] not in ("pending", "dismissed") and now - p.get("closed", now) > 30 * 86400]:
             del props[pid]
-        if not fresh:
+        for m in [k for k, m in st["messages"].items() if now - m["sent"] > 30 * 86400]:
+            del st["messages"][m]
+        if not asks and not autos:
             return ""
-        fixes = [pid for pid in fresh if props[pid]["options"]]
-        notes = [pid for pid in fresh if not props[pid]["options"]]
-        out = [f"HolyArrs, {len(fresh)} caso{'s' if len(fresh) > 1 else ''} nuevo{'s' if len(fresh) > 1 else ''}:"]
-        out += [render(pid, props[pid]) for pid in fixes + notes]
-        if fixes:
-            out.append("¿Lo arreglo así? Responde «sí <id>» (con a o b si hay dos opciones) o «no <id>» para descartarlo.")
+        out = []
+        if asks:
+            st["msg_seq"] += 1
+            n = st["msg_seq"]
+            fixes = [pid for pid in asks if props[pid]["options"]]
+            notes = [pid for pid in asks if not props[pid]["options"]]
+            order = fixes + notes
+            st["messages"][str(n)] = {"sent": now, "cases": order}
+            out.append(f"HolyArrs #{n}, {len(order)} caso{'s' if len(order) > 1 else ''}:")
+            out += [render(pid, props[pid], i + 1) for i, pid in enumerate(order)]
+            if fixes:
+                out.append("¿Lo arreglo así? Responde «sí 1 3», «sí 2b», «no 2» o «sí a todo», o «sí» citando un caso.")
+        if autos:
+            out.append("Arreglado solo: " + " | ".join(autos))
         return "\n\n".join(out)
 
 
-    def apply(st, pid, opt, dry):
+    def apply(st, pid, opt, dry, qb):
         p = st["proposals"].get(pid)
         if not p:
-            return f"No hay propuesta {pid}."
+            return f"No hay caso {pid}."
         if p["status"] != "pending":
-            return f"La propuesta {pid} está {p['status']}, no pendiente."
+            return f"El caso {pid} está {p['status']}, no pendiente."
         if not p["options"]:
-            return f"La propuesta {pid} es solo un aviso, no tiene arreglo."
+            return f"El caso {pid} es solo un aviso, no tiene arreglo."
         if opt is None:
             if len(p["options"]) > 1:
-                return f"La propuesta {pid} tiene dos opciones; di cuál (a o b).\n" + render(pid, p)
+                return f"El caso {pid} tiene dos opciones; di cuál (a o b).\n" + render(pid, p)
             opt = "a"
         if opt not in "ab"[:len(p["options"])]:
-            return f"Opción {opt} no existe en {pid}."
+            return f"La opción {opt} no existe en {pid}."
         o = p["options"]["ab".index(opt)]
         for c in o["calls"]:
-            if not any(c["method"] == m and rx.match(c["path"]) and ok(c["body"]) for m, rx, ok in ALLOW):
+            if not allowed(c):
                 return f"Rechazado: {c['method']} {c['path']} no está en la lista permitida."
-        cur = cases().get(p["key"])
+        cur = cases(qb).get(p["key"])
         if cur is None:
             p["status"], p["closed"] = "resolved", time.time()
-            return f"El caso de {pid} ya no existe; no hago nada."
-        if [x["calls"] for x in cur["options"]] != [x["calls"] for x in p["options"]]:
+            return f"El caso {pid} ya no existe; no hago nada."
+        # A disk list may shrink or grow while waiting; each delete re-checks its own torrent.
+        if p.get("type") != "disk" and [x["calls"] for x in cur["options"]] != [x["calls"] for x in p["options"]]:
             p["status"], p["closed"] = "resolved", time.time()
-            return f"El caso de {pid} ha cambiado desde la propuesta; no hago nada. El próximo escaneo lo propondrá de nuevo."
+            return f"El caso {pid} ha cambiado desde la propuesta; no hago nada. El próximo escaneo lo propondrá de nuevo."
         if dry:
             return "Simulación, no se ha llamado a nada:\n" + "\n".join(
                 f"{c['method']} {c['path']} {json.dumps(c['body'], ensure_ascii=False)[:300] if c['body'] is not None else ''}" for c in o["calls"])
-        results, good = [], True
-        for c in o["calls"]:
-            status, body = api(c["method"], c["path"], c["body"])
-            results.append({"call": c, "status": status, "body": body})
-            if status >= 300:
-                good = False
-                break
-        p["status"], p["closed"], p["applied"] = ("applied" if good else "failed"), time.time(), {"option": opt, "results": results}
-        lines = [f"{'Hecho' if good else 'Falló'}: {p['text']} -> {o['label']}"]
-        for r in results:
-            lines.append(f"  HTTP {r['status']} {json.dumps(r['body'], ensure_ascii=False)[:400]}")
-        return "\n".join(lines)
+        good, results = run_calls(o["calls"], qb)
+        return outcome(p, good, results, opt)
+
+
+    def fold(s):
+        return "".join(ch for ch in unicodedata.normalize("NFD", s.lower()) if unicodedata.category(ch) != "Mn")
+
+
+    YES = {"si", "vale", "dale", "ok", "venga", "adelante", "hazlo", "aplica"}
+    NO = {"no", "dejalo", "descarta", "descartalo", "nada", "ignora", "ignoralo"}
+
+
+    def reply(st, quote, text, dry, qb):
+        """Turn the user's answer into apply/dismiss calls. Numbers resolve through the
+        stored message the quote names; a quote of one case line names the case itself."""
+        q = quote or ""
+        msg = None
+        m = re.search(r"HolyArrs #(\d+)", q)
+        if m:
+            msg = st["messages"].get(m.group(1))
+        quoted_ids = [i for i in re.findall(r"\[([0-9a-f]{4,})\]", q) if i in st["proposals"]]
+        if msg is None and not m and len(quoted_ids) > 1:
+            msgs = [x for x in st["messages"].values() if set(quoted_ids) <= set(x["cases"])]
+            msg = msgs[0] if len(msgs) == 1 else None
+
+        acts, verb = [], None
+        for seg in re.split(r"[,;\n]|\by\b", fold(text)):
+            words = re.findall(r"[0-9a-z]+", seg)
+            if not words:
+                continue
+            if words[0] in YES or words[0] == "sí":
+                verb, words = "yes", words[1:]
+            elif words[0] in NO:
+                verb, words = "no", words[1:]
+            if verb is None:
+                return "No entiendo la respuesta: empieza por «sí» o «no»."
+            everything = any(w in ("todo", "todos", "todas") for w in words)
+            refs, i = [], 0
+            while i < len(words):
+                w = words[i]
+                if re.fullmatch(r"\d+[ab]?", w):
+                    letter = w[-1] if w[-1] in "ab" else None
+                    num = w.rstrip("ab")
+                    if letter is None and i + 1 < len(words) and words[i + 1] in ("a", "b"):
+                        letter, i = words[i + 1], i + 1
+                    refs.append(("num", num, letter))
+                elif re.fullmatch(r"[0-9a-f]{4,}", w) and w in st["proposals"]:
+                    letter = None
+                    if i + 1 < len(words) and words[i + 1] in ("a", "b"):
+                        letter, i = words[i + 1], i + 1
+                    refs.append(("id", w, letter))
+                elif w in ("a", "b") and not refs:
+                    refs.append(("quote", None, w))
+                i += 1
+            if everything:
+                if msg is None:
+                    return "«a todo» necesita el mensaje: responde citando el mensaje de HolyArrs."
+                refs = [("id", pid, None) for pid in msg["cases"]]
+            if not refs:
+                refs = [("quote", None, None)]
+            for kind, val, letter in refs:
+                if kind == "id":
+                    acts.append((verb, val, letter, everything))
+                elif kind == "num":
+                    src = msg
+                    if src is None and not quote:
+                        live = [x for x in st["messages"].values() if any(st["proposals"].get(c, {}).get("status") == "pending" for c in x["cases"])]
+                        src = live[0] if len(live) == 1 else None
+                    if src is None:
+                        return f"No sé de qué mensaje es el número {val}: responde citando el mensaje de HolyArrs."
+                    cs = src["cases"]
+                    if not 1 <= int(val) <= len(cs):
+                        return f"El mensaje tiene {len(cs)} casos; no hay un {val}."
+                    acts.append((verb, cs[int(val) - 1], letter, False))
+                else:
+                    if len(quoted_ids) != 1:
+                        return "Di qué caso: un número del mensaje («sí 2») o cita la línea del caso."
+                    acts.append((verb, quoted_ids[0], letter, False))
+
+        out = []
+        for verb, pid, letter, bulk in acts:
+            p = st["proposals"].get(pid)
+            if bulk and (not p or p["status"] != "pending" or not p["options"]):
+                continue  # «a todo» skips notices and closed cases
+            if verb == "no":
+                if p and p["status"] == "pending":
+                    if not dry:
+                        p["status"], p["closed"] = "dismissed", time.time()
+                    out.append(f"Descartado [{pid}] {p['text'][:80]}")
+                else:
+                    out.append(f"[{pid}] no está pendiente.")
+            elif bulk and len(p["options"]) > 1 and letter is None:
+                out.append(f"[{pid}] tiene dos opciones, dime a o b:\n" + render(pid, p))
+            else:
+                out.append(apply(st, pid, letter, dry, qb))
+        return "\n\n".join(out) or "No había nada pendiente que hacer en ese mensaje."
 
 
     def main(argv):
@@ -691,27 +946,30 @@ data:
             fcntl.flock(lock, fcntl.LOCK_EX)
             st = load()
             cmd = argv[0]
+            dry = "--dry-run" in argv
+            args = [a for a in argv[1:] if a != "--dry-run"]
             if cmd == "scan":
-                out = scan(st)
+                out = scan(st, Qbit())
+            elif cmd == "reply" and len(args) == 2:
+                out = reply(st, args[0], args[1], dry, Qbit())
             elif cmd == "list":
                 pend = {k: p for k, p in st["proposals"].items() if p["status"] == "pending"}
-                out = "\n\n".join(render(k, p) for k, p in pend.items()) or "No hay propuestas pendientes."
-            elif cmd == "show" and len(argv) > 1:
-                p = st["proposals"].get(argv[1])
-                out = (render(argv[1], p, calls=True) + f"\nestado: {p['status']}") if p else f"No hay propuesta {argv[1]}."
-            elif cmd == "apply" and len(argv) > 1:
-                args = [a for a in argv[2:] if a != "--dry-run"]
-                out = apply(st, argv[1], args[0].lower() if args else None, "--dry-run" in argv)
-            elif cmd == "dismiss" and len(argv) > 1:
-                p = st["proposals"].get(argv[1])
+                out = "\n\n".join(render(k, p) for k, p in pend.items()) or "No hay casos pendientes."
+            elif cmd == "show" and args:
+                p = st["proposals"].get(args[0])
+                out = (render(args[0], p, calls=True) + f"\nestado: {p['status']}") if p else f"No hay caso {args[0]}."
+            elif cmd == "apply" and args:
+                out = apply(st, args[0], args[1].lower() if len(args) > 1 else None, dry, Qbit())
+            elif cmd == "dismiss" and args:
+                p = st["proposals"].get(args[0])
                 if p and p["status"] == "pending":
                     p["status"], p["closed"] = "dismissed", time.time()
-                    out = f"Descartada {argv[1]}; no la vuelvo a proponer mientras el caso siga igual."
+                    out = f"Descartado {args[0]}; no lo vuelvo a proponer mientras el caso siga igual."
                 else:
-                    out = f"No hay propuesta pendiente {argv[1]}."
+                    out = f"No hay caso pendiente {args[0]}."
             else:
                 raise SystemExit(__doc__)
-            if cmd in ("scan", "apply", "dismiss"):
+            if cmd in ("scan", "apply", "dismiss", "reply") and not dry:
                 save(st)
         if out:
             print(out)
