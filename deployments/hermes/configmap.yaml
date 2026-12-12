@@ -432,7 +432,8 @@ data:
         ("holyarrs", "POST", re.compile(r"^/api/v1/downloads/\d+/resume$"), lambda b: b is None),
         ("holyarrs", "POST", re.compile(r"^/api/v1/manual-import$"),
          lambda b: isinstance(b, dict) and set(b) == {"items"} and b["items"] and all(
-             set(i) == {"path", "slot_id", "mode"} and i["mode"] == "copy" for i in b["items"])),
+             {"path", "slot_id", "mode"} <= set(i) <= {"path", "slot_id", "mode", "replace"} and i["mode"] == "copy"
+             and isinstance(i.get("replace", False), bool) for i in b["items"])),
         ("qbit", "POST", re.compile(r"^/api/v2/torrents/delete$"),
          lambda b: isinstance(b, dict) and set(b) == {"hash"} and re.fullmatch(r"[0-9a-f]{40}", b["hash"] or "")),
     ]
@@ -665,26 +666,41 @@ data:
     def pack_problems(item, mapping):
         """Reasons a pack import is not safe to do alone; empty when it is. Every file has
         its own slot (pack_mapping already checked count and 1:1); here: no slot holds a
-        file HolyArrs calls good enough, and each file lasts about the episode's runtime."""
+        file yet, and each file lasts about the episode's runtime. Items whose slot holds
+        a file get replace=True for the asked option; slots filled since are dropped."""
         eps = {}
         for season in {int(re.match(r"S(\d+)", s["label"]).group(1)) for s in (item.get("pack") or [item["episode"]])}:
             for e in get(f"/api/v1/titles/{item['title_id']}/episodes?season={season}")["episodes"]:
                 for sl in e.get("slots") or []:
                     eps[sl["id"]] = (e, sl)
         lengths = probe([m["path"] for m in mapping])
-        bad = []
-        for m in mapping:
+        bad, replacing = [], []
+        for m in list(mapping):
             e, sl = eps.get(m["slot_id"], (None, None))
             if not sl:
                 bad.append(f"slot {m['slot_id']} no encontrado")
                 continue
             label = f"S{e['season']:02d}E{e['episode']:02d}"
-            if sl.get("file_id") and sl.get("good_enough"):
-                bad.append(f"{label} ya tiene un fichero bueno")
+            if sl.get("file_id") and sl.get("state") != "needs_a_decision":
+                mapping.remove(m)  # filled since (an earlier import of this pack): leave it
+                continue
+            if sl.get("file_id"):
+                # Replacing is for a person: the pick rules cannot score the new file
+                # before it is in, and the old one may carry points the new one lacks
+                # (Cruncharr's own trait). The option still replaces when they say yes.
+                m["replace"] = True
+                if not replacing:
+                    pts = get(f"/api/v1/titles/{item['title_id']}/points?slot={m['slot_id']}")
+                    names = (pts.get("names") or {})
+                    own = ", ".join(names.get(t["trait"], t["trait"]) for t in pts.get("traits") or [])
+                    replacing.append(f"{pts.get('step')}, {pts.get('points')} puntos" + (f", {own}" if own else ""))
+                replacing.append(label)
             want = (e.get("runtime_minutes") or e.get("runtime") or 0) * 60
             got = (lengths.get(m["path"]) or {}).get("duration", 0)
             if not want or not got or abs(got - want) > RUNTIME_SLACK * want:
                 bad.append(f"{label} dura {got / 60:.0f} min y el episodio {want / 60:.0f}")
+        if replacing:
+            bad.insert(0, f"sustituiría {len(replacing) - 1} ficheros que ya están (el primero: {replacing[0]})")
         return bad
 
 
@@ -758,17 +774,19 @@ data:
                     # file the wrong episodes, so swapping is the only fix offered.
                     kind, note = "wrongseries", f" Es de «{other}», no de la temporada {', '.join(map(str, sorted(targets)))}."
                 elif mapping:
-                    first = mapping[0]["path"].rsplit("/", 1)[-1]
-                    imp = {"label": f"importar los {len(mapping)} ficheros por número de episodio (p. ej. {first} -> {(pack or [it['episode']])[0]['label']})",
-                           "calls": [call("POST", "/api/v1/manual-import", {"items": mapping})]}
-                    opts = [swap, imp]
                     try:
                         bad = pack_problems(it, mapping)
                     except Exception as e:
                         bad = [f"no pude comprobarlo: {str(e)[:80]}"]
+                    first = mapping[0]["path"].rsplit("/", 1)[-1]
+                    n_rep = sum(1 for m in mapping if m.get("replace"))
+                    imp = {"label": f"importar los {len(mapping)} ficheros por número de episodio (p. ej. {first} -> {(pack or [it['episode']])[0]['label']})"
+                                    + (f", sustituyendo {n_rep} ficheros que ya están" if n_rep else ""),
+                           "calls": [call("POST", "/api/v1/manual-import", {"items": mapping})]}
+                    opts = [swap, imp]
                     if not bad:
                         kind, opts = "pack_ok", [imp, swap]
-                        note = " Cada fichero cae en un episodio distinto, sin pisar ninguno bueno, y las duraciones cuadran."
+                        note = " Cada fichero cae en un episodio distinto y vacío, y las duraciones cuadran."
                     else:
                         note = " No lo importo solo: " + "; ".join(bad[:3]) + "."
                 out[key] = {"type": kind, "text": f"{head}: ningún fichero de «{it['release_name']}» casó con un episodio.{note}", "options": opts}
@@ -871,8 +889,14 @@ data:
                 results.append({"call": c, "status": status, "body": t[0]["name"]})
             else:
                 status, body = api(c["method"], c["path"], c["body"])
+                if c["path"] == "/api/v1/manual-import" and isinstance(body, dict):
+                    refused = [r for r in body.get("results", []) if r.get("outcome") != "placed"]
+                    if refused:  # HTTP 200 even when it refuses files
+                        body = {"placed": body.get("placed"), "refused": len(refused),
+                                "why": sorted({r.get("error", "") for r in refused})}
+                        status = 207
                 results.append({"call": c, "status": status, "body": body})
-            if isinstance(status, int) and status >= 300:
+            if isinstance(status, int) and (status >= 300 or status == 207):
                 good = False
                 break
         return good, results
