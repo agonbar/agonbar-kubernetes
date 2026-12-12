@@ -55,14 +55,13 @@ spec:
                 - name: ARR_APIS
                   # name=url pairs. Every *arr that can hold an unimported
                   # download MUST be listed here, or its in-flight torrents look
-                  # unreferenced and get deleted. Lidarr is omitted because it is
-                  # scaled to 0; add it back (and wire a lidarr key into
-                  # arr-api-keys + the case statement below) if it ever returns.
+                  # unreferenced and get deleted. Lidarr is listed so its downloads
+                  # that failed to import are kept until someone reviews them.
                   # HolyArrs takes series and movies over from Sonarr/Radarr in
                   # batches; its downloads not yet imported (phase != done) are kept.
                   # Drop sonarr/radarr from here when they are scaled to 0, or every
                   # run aborts on their missing queue.
-                  value: "sonarr=http://sonarr.piracy.svc.cluster.local:8989 radarr=http://radarr.piracy.svc.cluster.local:7878 holyarrs=http://holyarrs.piracy.svc.cluster.local:6262"
+                  value: "sonarr=http://sonarr.piracy.svc.cluster.local:8989 radarr=http://radarr.piracy.svc.cluster.local:7878 holyarrs=http://holyarrs.piracy.svc.cluster.local:6262 lidarr=http://lidarr.piracy.svc.cluster.local:8686"
                 - name: SONARR_API_KEY
                   valueFrom:
                     secretKeyRef:
@@ -73,6 +72,11 @@ spec:
                     secretKeyRef:
                       name: arr-api-keys
                       key: radarr
+                - name: LIDARR_API_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: arr-api-keys
+                      key: lidarr
                 - name: HOLYARRS_API_KEY
                   valueFrom:
                     secretKeyRef:
@@ -110,6 +114,7 @@ spec:
                     case "$name" in
                       sonarr) key=$SONARR_API_KEY ;;
                       radarr) key=$RADARR_API_KEY ;;
+                      lidarr) key=$LIDARR_API_KEY ;;
                       holyarrs)
                         # Read-only key. Every HolyArrs download not imported yet
                         # (held for review, downloading, waiting) counts as queued.
@@ -123,7 +128,7 @@ spec:
                       *) echo "[qbit-cleanup] no API key wired for '$name'"; exit 1 ;;
                     esac
                     if ! curl -sf -m 30 -H "X-Api-Key: $key" \
-                         "${url}/api/v3/queue?page=1&pageSize=1000&includeUnknownSeriesItems=true&includeUnknownMovieItems=true" \
+                         "${url}/api/$( [ "$name" = lidarr ] && echo v1 || echo v3 )/queue?page=1&pageSize=1000&includeUnknownSeriesItems=true&includeUnknownMovieItems=true&includeUnknownArtistItems=true" \
                          > /tmp/q-$name.json; then
                       echo "[qbit-cleanup] ABORT: cannot read $name queue at $url"
                       exit 1
