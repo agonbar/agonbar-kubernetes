@@ -8,7 +8,10 @@ metadata:
 spec:
   strategy:
     type: Recreate
-  replicas: 1
+  # Pausa temporal 2026-12-13: Crunchyroll con incidencias de login y detectando actividad
+  # sospechosa; se corta todo el tráfico hacia CR hasta nuevo aviso.
+  # Reanudar: volver a replicas: 1 (ArgoCD lo aplica en ~3 min).
+  replicas: 0
   selector:
     matchLabels:
       app: cruncharr
