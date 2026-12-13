@@ -56,10 +56,25 @@ spec:
               value: "8000"
             - name: MARKDOWN_VAULT_MCP_SOURCE_DIR
               value: /data/vault
+            # 2026-12-13: embeddinggemma-300m instead of the default
+            # bge-small-en-v1.5, which is English-only and could not search this
+            # Spanish vault: on 20 real questions the source note reached the
+            # top 5 in 1/20 (semantic) and 8/20 (hybrid); with gemma 17/20 and
+            # 14/20. Hybrid loses to semantic because BM25 on natural-language
+            # Spanish questions pulls the huge log-archive-*.md notes, hence the
+            # default mode. The new index lives in its own directory, built
+            # beforehand by a side pod, so switching never starts from empty
+            # (a full gemma build is ~52 min on 7 cores). The old bge files stay
+            # in /data/state/index.db and /data/state/embeddings for rollback.
+            # Harness: dotfiles scripts/homelab/hindsight-pilot.
             - name: MARKDOWN_VAULT_MCP_INDEX_PATH
-              value: /data/state/index.db
+              value: /data/state/gemma/index.db
             - name: MARKDOWN_VAULT_MCP_EMBEDDINGS_PATH
-              value: /data/state/embeddings/embeddings
+              value: /data/state/gemma/embeddings
+            - name: MARKDOWN_VAULT_MCP_FASTEMBED_MODEL
+              value: google/embeddinggemma-300m
+            - name: MARKDOWN_VAULT_MCP_DEFAULT_SEARCH_MODE
+              value: semantic
             - name: MARKDOWN_VAULT_MCP_FASTEMBED_CACHE_DIR
               value: /data/state/fastembed
             - name: FASTMCP_HOME
@@ -146,7 +161,7 @@ spec:
               cpu: 50m
               memory: 512Mi
             limits:
-              memory: 2Gi  # bumped 2026-05-27 — was 1Gi, OOM-killed 6x in a day under vault-curator write bursts (embeddings/index)
+              memory: 4Gi  # 2026-12-13: embeddinggemma build peaks at ~2.1 GiB RSS. Before: 2Gi, bumped 2026-05-27 — was 1Gi, OOM-killed 6x in a day under vault-curator write bursts (embeddings/index)
               # 2026-09-01, first read: looked like the server was stuck in
               # `in_flight: flush_dirty_embeddings` with dirty_embeddings=0 and
               # queue_depth=0, burning ~2.4 cores with nothing to do, so it was
