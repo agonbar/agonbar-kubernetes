@@ -55,13 +55,10 @@ spec:
                 - name: ARR_APIS
                   # name=url pairs. Every *arr that can hold an unimported
                   # download MUST be listed here, or its in-flight torrents look
-                  # unreferenced and get deleted. Lidarr was scaled to 0 on
-                  # 2026-12-12 and Radarr on 2026-12-13; HolyArrs handles both.
-                  # HolyArrs takes series and movies over from Sonarr/Radarr in
-                  # batches; its downloads not yet imported (phase != done) are kept.
-                  # Drop sonarr from here when it is scaled to 0, or every
-                  # run aborts on its missing queue.
-                  value: "sonarr=http://sonarr.piracy.svc.cluster.local:8989 holyarrs=http://holyarrs.piracy.svc.cluster.local:6262"
+                  # unreferenced and get deleted. Lidarr (2026-12-12), Radarr and
+                  # Sonarr (2026-12-13) are scaled to 0; HolyArrs handles all of it.
+                  # Its downloads not yet imported (phase != done) are kept.
+                  value: "holyarrs=http://holyarrs.piracy.svc.cluster.local:6262"
                 - name: SONARR_API_KEY
                   valueFrom:
                     secretKeyRef:
