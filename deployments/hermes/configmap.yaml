@@ -471,14 +471,14 @@ data:
     ]
 
 
-    def api(method, path, body=None):
+    def api(method, path, body=None, timeout=120):
         with open(KEY_FILE) as f:
             key = f.read().strip()
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(BASE + path, data=data, method=method,
                                      headers={"X-Api-Key": key, "Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=120) as r:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
                 raw = r.read()
                 return r.status, (json.loads(raw) if raw else None)
         except urllib.error.HTTPError as e:
@@ -1166,7 +1166,11 @@ data:
                 status = qb.post("/api/v2/torrents/delete", {"hashes": h, "deleteFiles": "true"})
                 results.append({"call": c, "status": status, "body": t[0]["name"]})
             else:
-                status, body = api(c["method"], c["path"], c["body"])
+                try:
+                    # An import copies every file before it answers: minutes for a pack.
+                    status, body = api(c["method"], c["path"], c["body"], 1800 if c["path"] == "/api/v1/manual-import" else 120)
+                except OSError as e:  # timeout or connection: it may still be running, so it counts as failed
+                    status, body = 504, f"sin respuesta: {str(e)[:120]}"
                 if c["path"] == "/api/v1/manual-import" and isinstance(body, dict):
                     refused = [r for r in body.get("results", []) if r.get("outcome") != "placed"]
                     if refused:  # HTTP 200 even when it refuses files
