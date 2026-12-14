@@ -1072,7 +1072,7 @@ data:
         room = free + freed - RESUME_FLOOR_GB * 1e9
         left = lambda d: (d.get("size") or 0) * (1 - (d.get("progress") or 0))
         room -= sum(left(d) for d in mine if d["phase"] == "downloading")
-        for d in sorted((d for d in mine if d["phase"] == "paused" and d.get("can_act")), key=left):
+        for d in sorted((d for d in mine if d["phase"] == "paused" and d.get("can_act") and f"wrong:{dkey(d)}" not in out), key=left):
             mine_s = seasons(d)
             earlier = {s for s in pending.get(d.get("title_id"), set()) if mine_s and s < min(mine_s)}
             blocked = f" (espera: temporada {', '.join(map(str, sorted(earlier)))} pendiente)" if earlier else ""
