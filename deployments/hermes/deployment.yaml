@@ -158,8 +158,8 @@ spec:
               cp /config/holyarrs-steward.py /opt/data/scripts/holyarrs-steward.py
               umask 077
               printf %s "$HOLYARRS_API_KEY" > /opt/data/.config/holyarrs/api-key
-              # qBittorrent, for the disk case: free space, and deleting one
-              # torrent by hash after the user says yes and the hash re-checks.
+              # qBittorrent, for the disk case: free space, and deleting an
+              # imported torrent by hash once the hash re-checks.
               printf %s "$QBIT_PASSWORD" > /opt/data/.config/holyarrs/qbit-password
               umask 022
               chown -R 10000:10000 /opt/data/.config/holyarrs /opt/data/holyarrs-steward
@@ -186,6 +186,11 @@ spec:
               # tool for that". With every tool eager in the prompt, the same
               # question is answered from the vault on the first try.
               hermes config set tools.tool_search.enabled off
+
+              # No "Gateway online" / "shutting down" pings in the Telegram
+              # home chat on every restart (24 of them on 2026-12-12). Read by
+              # gateway/config.py PlatformConfig and checked by both notices.
+              hermes config set platforms.telegram.gateway_restart_notification false
 
               # The image ships no kubectl, which would leave the ClusterRoles
               # in rbac.yaml doing nothing. /opt/data/.local/bin is already on

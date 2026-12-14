@@ -321,11 +321,13 @@ data:
 
     # HolyArrs steward
 
-    Every 30 minutes a script reads HolyArrs and qBittorrent. It fixes a few
-    low-risk cases by itself and lists them under "Arreglado solo". The rest it
-    sends as a numbered message, "HolyArrs #N", with a short id in brackets and one
-    or two fixes (a, b) per case. The script decides everything; you only pass the
-    user's answer through:
+    Every 30 minutes a script reads HolyArrs and qBittorrent. It fixes most cases by
+    itself (resumes, swaps, imports, deletes imported torrents when the SSD is low)
+    and lists them once a day, at 09:00, under "Arreglado solo". A case that needs a
+    person it sends once as a numbered message, "HolyArrs #N", with a short id in
+    brackets that stays with the case and one or two fixes (a, b). Unanswered cases
+    come back only in the daily summary, which is numbered the same way. The script
+    decides everything; you only pass the user's answer through:
 
     ```
     python3 /opt/data/skills/holyarrs/holyarrs-steward.py reply "<QUOTED>" "<ANSWER>"
@@ -358,7 +360,7 @@ data:
     #!/usr/bin/env python3
     """HolyArrs steward: finds stuck downloads, fixes the low-risk ones, asks about the rest.
 
-        holyarrs-steward.py scan                      new cases as one numbered message (empty when none)
+        holyarrs-steward.py scan [--dry-run]          new questions as one numbered message, plus the daily summary
         holyarrs-steward.py reply QUOTE TEXT          act on the user's answer to a message
         holyarrs-steward.py list                      pending cases
         holyarrs-steward.py show ID                   one case with its exact calls
@@ -369,6 +371,9 @@ data:
     exact calls of each fix. POLICY says per case type whether the scan applies the
     fix itself (auto), asks (ask), only reports (notice) or stays quiet (skip). An
     auto case is applied at most once per case key; if it comes back, it asks.
+    A question goes out once, with an id that stays with the case; while unanswered it
+    is repeated only in the daily summary (DIGEST_HOUR), which also lists notices and
+    what was fixed. `scan --dry-run` changes nothing and prints both.
     `reply` maps "sí 1 3", "sí 2b", "no 2", "sí a todo" through the stored message
     (the quote names it), never through the model. Every call goes through ALLOW and
     the case is recomputed first; a delete re-checks each torrent before deleting.
@@ -386,6 +391,7 @@ data:
     import urllib.parse
     import urllib.request
     from datetime import datetime, timedelta, timezone
+    from zoneinfo import ZoneInfo
 
     BASE = os.environ.get("HOLYARRS_URL", "http://holyarrs.piracy.svc.cluster.local:6262")
     KEY_FILE = os.environ.get("HOLYARRS_KEY_FILE", "/opt/data/.config/holyarrs/api-key")
@@ -397,39 +403,57 @@ data:
     STALL_HOURS = 24          # no seeds and no speed this long is a stall
     REAPPLY_GRACE_S = 3600    # after an apply, the same case is not raised again for an hour
     DISK_MIN_FREE_GB = float(os.environ.get("STEWARD_DISK_MIN_GB", "30"))  # torrents SSD (200 GB)
+    DISK_MARGIN_GB = 10       # the automatic cleanup frees up to the threshold plus this
+    RESUME_FLOOR_GB = 5       # a paused download resumes only if what it still needs leaves this much free
+    IMPORTED = {"in_library", "better_wanted"}  # slot states that hold a library file
+    DAY = 86400
+    # Quiet time per case type before the scan acts or tells: since the last progress
+    # for a stall, since first seen for the rest. A case that goes away restarts it.
+    WAIT = {"stalled_partial": DAY, "held_retry": DAY, "health": 12 * 3600}
+    DIGEST_HOUR = 9           # the daily summary, Europe/Madrid
     DISK_MAX_LIST = 20
     VIDEO = (".mkv", ".mp4", ".avi", ".m4v", ".ts", ".webm")
     EXTRA = re.compile(r"(?i)(?:^|[\s_.\-\[\(])(?:NC(?:OP|ED)\w*|OP\d*|ED\d*|PV\d*|Preview|Menu|Trailer|Sample|Extras?|Specials?|OVA|OAD|SP\d*)(?=$|[\s_.\-\]\)])")
 
     # What the scan does with each case type. Make a type automatic here.
+    # auto: fixed at once and listed in the daily summary. ask: one message when the
+    # case first needs a person, then only in the daily summary while unanswered.
+    # notice: the daily summary only. skip: nothing. WAIT delays some types.
     # Types in SUPERSEDE also take over a case still pending from before they were
     # automatic: the old question is closed and the fix applied.
     POLICY = {
-        "paused": "auto",           # paused in qBittorrent: resume
+        "paused": "auto",           # paused in qBittorrent: resume, when what it still needs fits on the SSD
         "paused_blocked": "skip",   # paused, but an earlier season of the show is still pending
+        "paused_nospace": "skip",   # paused, and resuming would fill the SSD: wait for space
         "stalled_zero": "auto",     # 0 %, no seeds, no speed for STALL_HOURS: swap the release
-        "stalled_partial": "ask",   # stalled above 0 %: maybe the last pieces come back
+        "stalled_partial": "auto",  # stalled above 0 % and no progress for a day (WAIT): swap the release
+        "no_id": "skip",            # stalled or paused, but HolyArrs has no download id to call
         "held": "ask",              # held by the import-check plugin
+        "held_retry": "ask",        # held for untagged audio and whisper away: retried quietly for a day (WAIT)
         "held_lang_ok": "auto",     # held, but whisper hears the show's original language: import
         "held_lang_wrong": "auto",  # held, and whisper surely hears another language: no original audio, swap
         "nomatch": "ask",           # no file matched an episode
-        "pack_ok": "auto",          # no match, but every file maps 1:1, replaces nothing good, lengths fit: import
+        "pack_ok": "auto",          # no match, but every file maps 1:1 to an empty slot, lengths fit: import
+        "pack_better": "auto",      # same, and each file it replaces scores fewer points than the release: import
         "wrongseries": "auto",      # the release is another season (arc) of the show: swap (loop guard below)
         "wrongseries_dl": "auto",   # same, seen while it still downloads: mark it failed
         "redundant": "auto",        # every file lands on a slot already holding one with as many points: remove it and its data
         "decision": "notice",       # other needs-a-decision reasons
         "stuck": "ask",             # swaps keep landing on another arc: stop searching those episodes
-        "disk": "ask",              # torrents SSD low: delete imported torrents
+        "disk": "auto",             # torrents SSD low: delete imported torrents, biggest first, to threshold + margin
+        "disk_failed": "ask",       # still low after that: delete failed downloads (rejected, never imported)
         "disk_none": "notice",      # torrents SSD low and nothing safe to delete
-        "health": "notice",
+        "health": "notice",         # only once unhealthy for 12 h without a break (WAIT)
         "subs": "notice",
     }
 
-    # The only calls apply may make: (kind, method, path pattern, body check).
-    SUPERSEDE = {"held_lang_ok", "held_lang_wrong", "pack_ok", "wrongseries", "redundant"}
+    SUPERSEDE = {"paused", "held_lang_ok", "held_lang_wrong", "pack_ok", "pack_better", "wrongseries", "redundant", "stalled_partial", "disk"}
+    RECUR_OK = {"paused", "disk"}  # auto again when the case comes back; other types ask the second time
+    FAMILY = {"held_retry": "held"}  # changing within a family is not news: no new question
     SWAP_TYPES = {"wrongseries", "wrongseries_dl"}
     SWAPS_PER_SLOT_DAY = 3   # past this many automatic swaps of one slot in 24 h, ask: something keeps choosing badly
 
+    # The only calls apply may make: (kind, method, path pattern, body check).
     ALLOW = [
         ("holyarrs", "POST", re.compile(r"^/api/v1/needs-decision/\d+/decide$"),
          lambda b: isinstance(b, dict) and b.get("action") == "turn_down" and set(b) <= {"action", "pack"}),
@@ -696,6 +720,18 @@ data:
         return {e["season"] for e in d.get("episodes") or [] if e.get("season") is not None}
 
 
+    def dkey(d):
+        """A download's stable name in case keys. Id 0 is a torrent HolyArrs sees but has
+        no download for, so the hash names it (several share id 0)."""
+        return f"dl{d['id']}" if d["id"] else f"h{(d.get('hash') or d.get('name') or '')[:12].lower()}"
+
+
+    def imported(d):
+        """True when HolyArrs says every slot of a done download holds a library file."""
+        states = [e.get("state") for e in d.get("episodes") or []] or [d.get("slot_state")]
+        return all(s in IMPORTED for s in states)
+
+
     _SEASONS = {}
 
 
@@ -738,18 +774,56 @@ data:
         return why
 
 
-    def pack_problems(item, mapping):
-        """Reasons a pack import is not safe to do alone; empty when it is. Every file has
-        its own slot (pack_mapping already checked count and 1:1); here: no slot holds a
-        file yet, and each file lasts about the episode's runtime. Items whose slot holds
-        a file get replace=True for the asked option; slots filled since are dropped."""
+    _RULES = {}
+
+
+    def step_rank(rules_name, step):
+        """Rank of a ladder step in the named pick rules, as HolyArrs' rankStep reads it
+        (an equal-steps group ranks as its top step); -1 when unknown."""
+        if rules_name not in _RULES:
+            rid = next((p["id"] for p in get("/api/v1/pick-rules")["pick_rules"] if p["name"] == rules_name), None)
+            _RULES[rules_name] = get(f"/api/v1/pick-rules/{rid}")["body"] if rid else {}
+        body = _RULES[rules_name]
+        steps = [s.get("quality") for s in body.get("steps") or []]
+        if step not in steps:
+            return -1
+        top = steps.index(step)
+        for g in body.get("equal_steps") or []:
+            if step in g:
+                top = max([top] + [steps.index(s) for s in g if s in steps])
+        return top
+
+
+    def release_score(item, size):
+        """(pick rules name, step rank, points, step) HolyArrs' own name check gives the item's
+        release for its title and version, or None when it does not pass the pick rules."""
+        status, b = api("POST", "/api/v1/releases/name-check",
+                        {"name": item["release_name"], "title_id": item["title_id"], "size": int(size or 0)})
+        if status != 200 or not isinstance(b, dict):
+            return None
+        copies = b.get("copies") or []
+        c = next((c for c in copies if c.get("version") == item.get("version")), copies[0] if copies else None)
+        if not c or not c.get("passed") or not c.get("step"):
+            return None
+        return c["pick_rules"], step_rank(c["pick_rules"], c["step"]), c.get("points", 0), c["step"]
+
+
+    def pack_problems(item, mapping, size):
+        """(reasons a pack import is not safe to do alone, replaced slots it improves).
+        Every file has its own slot (pack_mapping already checked count and 1:1); here:
+        each file lasts about the episode's runtime, and a slot that holds a file is only
+        replaced when the release passes HolyArrs' pick rules and scores strictly higher
+        than the file there: ladder step first, then points, as HolyArrs ranks them.
+        Those items get replace=True; slots filled since by an earlier import of this
+        pack are dropped."""
+        score = False  # looked up once, on the first slot that holds a file
         eps = {}
         for season in {int(re.match(r"S(\d+)", s["label"]).group(1)) for s in (item.get("pack") or [item["episode"]])}:
             for e in get(f"/api/v1/titles/{item['title_id']}/episodes?season={season}")["episodes"]:
                 for sl in e.get("slots") or []:
                     eps[sl["id"]] = (e, sl)
         lengths = probe([m["path"] for m in mapping])
-        bad, replacing = [], []
+        bad, worse, better = [], [], []
         for m in list(mapping):
             e, sl = eps.get(m["slot_id"], (None, None))
             if not sl:
@@ -760,23 +834,33 @@ data:
                 mapping.remove(m)  # filled since (an earlier import of this pack): leave it
                 continue
             if sl.get("file_id"):
-                # Replacing is for a person: the pick rules cannot score the new file
-                # before it is in, and the old one may carry points the new one lacks
-                # (Cruncharr's own trait). The option still replaces when they say yes.
                 m["replace"] = True
-                if not replacing:
-                    pts = get(f"/api/v1/titles/{item['title_id']}/points?slot={m['slot_id']}")
-                    names = (pts.get("names") or {})
-                    own = ", ".join(names.get(t["trait"], t["trait"]) for t in pts.get("traits") or [])
-                    replacing.append(f"{pts.get('step')}, {pts.get('points')} puntos" + (f", {own}" if own else ""))
-                replacing.append(label)
+                pts = get(f"/api/v1/titles/{item['title_id']}/points?slot={m['slot_id']}")
+                if score is False:
+                    score = release_score(item, size)
+                have = (step_rank(score[0], pts.get("step")), pts.get("points")) if score else None
+                if not score or have[0] < 0 or have[1] is None:
+                    if not any(b.startswith("no sé") for b in bad):
+                        bad.append("no sé si el release puntúa más que lo que hay" if not score else f"no sé la puntuación de {label}")
+                elif score[1:3] > have:
+                    better.append((label, f"{pts.get('step')} {have[1]}", f"{score[3]} {score[2]}"))
+                else:
+                    if not worse:
+                        names = (pts.get("names") or {})
+                        own = ", ".join(names.get(t["trait"], t["trait"]) for t in pts.get("traits") or [])
+                        worse.append(f"{pts.get('step')}, {have[1]} puntos" + (f", {own}" if own else ""))
+                    worse.append(label)
             want = (e.get("runtime_minutes") or e.get("runtime") or 0) * 60
             got = (lengths.get(m["path"]) or {}).get("duration", 0)
             if not want or not got or abs(got - want) > RUNTIME_SLACK * want:
                 bad.append(f"{label} dura {got / 60:.0f} min y el episodio {want / 60:.0f}")
-        if replacing:
-            bad.insert(0, f"sustituiría {len(replacing) - 1} ficheros que ya están (el primero: {replacing[0]})")
-        return bad
+        if worse:
+            bad.insert(0, f"sustituiría {len(worse) - 1} ficheros que ya están con tantos o más puntos (el primero: {worse[0]})")
+        return bad, better
+
+
+    def better_note(better):
+        return f"sustituye {len(better)} ficheros que puntúan menos ({better[0][0]}: {better[0][1]} -> {better[0][2]})"
 
 
     def cases(qb, probes=None, swaps=None):
@@ -817,32 +901,43 @@ data:
             if reason.startswith("Held for review by a plugin"):
                 why = reason.split(":", 2)[-1].strip()
                 files = videos(raw[did]) if did in raw else []
-                imp = None
-                if it.get("episode") and not pack and len(files) == 1:
-                    imp = {"label": f"importar igualmente {files[0][1]}",
-                           "calls": [call("POST", "/api/v1/manual-import",
-                                          {"items": [{"path": files[0][0], "slot_id": it["slot_id"], "mode": "copy"}]})]}
+                mapping, imp = None, None
+                if pack:
+                    mapping = pack_mapping(it, raw[did]) if did in raw else None
+                elif len(files) == 1:  # one episode, or a movie
+                    mapping = [{"path": files[0][0], "slot_id": it["slot_id"], "mode": "copy"}]
+                if mapping:
+                    imp = {"label": f"importar los {len(mapping)} ficheros por número de episodio" if pack else f"importar igualmente {files[0][1]}",
+                           "calls": [call("POST", "/api/v1/manual-import", {"items": mapping})]}
                 kind, note, opts = "held", "", [o for o in (imp, swap) if o]
                 # The import-check could not read the audio language. If the file has one
                 # untagged audio track, whisper names its language and the track counts as
                 # tagged with it, under the import-check's own rule (wanted() in
                 # holyarrs-import-check/tracks.go): the original language must be among
                 # the audio. Heard surely: the original imports, any other language is a
-                # reject and swaps. Unsure: it stays a review and a person decides.
+                # reject and swaps. Unsure: it stays a review and a person decides. A pack
+                # is judged by its first episode and imports under the pack rules.
                 orig = re.search(r"original (\w+)", why)
                 if imp and orig and "sin idioma" in why:
                     try:
-                        pr = probe([files[0][0]]).get(files[0][0])
+                        path = mapping[0]["path"]
+                        pr = probe([path]).get(path)
                         if pr and len(pr["audio"]) == 1 and pr["audio"][0] in ("", "und"):
-                            lang, samples = audio_language(files[0][0], pr["duration"], probes)
+                            lang, samples = audio_language(path, pr["duration"], probes)
                             note = " Whisper oye: " + ", ".join(f"{l} {p:.2f}" for l, p in samples) + "."
                             if lang == orig.group(1):
                                 kind = "held_lang_ok"
+                                if pack:
+                                    bad, better = pack_problems(it, mapping, (vby.get(did) or {}).get("size"))
+                                    if bad:
+                                        kind, note = "held", note + " No lo importo solo: " + "; ".join(bad[:3]) + "."
+                                    elif better:
+                                        note += " Al importar " + better_note(better) + "."
                             elif lang:
                                 kind, opts = "held_lang_wrong", [swap]
                                 note += f" Sin audio original ({orig.group(1)})."
-                    except Exception as e:  # pod or whisper away: a person decides
-                        note = f" (no pude comprobar el audio: {str(e)[:80]})"
+                    except Exception as e:  # pod or whisper away: retried quietly (WAIT), then a person decides
+                        kind, note = "held_retry", f" (no pude comprobar el audio: {str(e)[:80]})"
                 out[key] = {"type": kind, "text": f"{head}: retenido por el import-check ({why}).{note}", "options": opts,
                             "show": show_of(it), "ep": span, "why": orig.group(1) if orig else ""}
             elif reason.startswith("No file in the download matched"):
@@ -863,16 +958,19 @@ data:
                                             {"delete_files": True, "turn_down": True, "search_again": False})]}]
                 elif mapping:
                     try:
-                        bad = pack_problems(it, mapping)
+                        bad, better = pack_problems(it, mapping, (vby.get(did) or {}).get("size"))
                     except Exception as e:
-                        bad = [f"no pude comprobarlo: {str(e)[:80]}"]
+                        bad, better = [f"no pude comprobarlo: {str(e)[:80]}"], []
                     first = mapping[0]["path"].rsplit("/", 1)[-1]
                     n_rep = sum(1 for m in mapping if m.get("replace"))
                     imp = {"label": f"importar los {len(mapping)} ficheros por número de episodio (p. ej. {first} -> {(pack or [it['episode']])[0]['label']})"
                                     + (f", sustituyendo {n_rep} ficheros que ya están" if n_rep else ""),
                            "calls": [call("POST", "/api/v1/manual-import", {"items": mapping})]}
                     opts = [swap, imp]
-                    if not bad:
+                    if not bad and better:
+                        kind, opts = "pack_better", [imp, swap]
+                        note = f" Cada fichero cae en un episodio distinto, las duraciones cuadran y {better_note(better)}."
+                    elif not bad:
                         kind, opts = "pack_ok", [imp, swap]
                         note = " Cada fichero cae en un episodio distinto y vacío, y las duraciones cuadran."
                     else:
@@ -884,7 +982,8 @@ data:
             else:
                 out[key] = {"type": "decision", "text": f"{head}: necesita una decisión ({reason})", "options": []}
 
-        # 2. Stalls: HolyArrs says stalled, or no seeds and no speed for a day.
+        # 2. Stalls: HolyArrs says stalled, or no seeds and no speed for a day. `since` is
+        # the last progress, so a partial stall is swapped after a day without any.
         for d in mine:
             if not d.get("can_act"):
                 continue
@@ -892,8 +991,10 @@ data:
             if not (d["phase"] == "stalled" or (d["phase"] == "downloading" and d.get("progress", 0) < 1 and quiet)):
                 continue
             zero = not d.get("progress") and quiet
-            out[f"stalled:dl{d['id']}"] = {
-                "type": "stalled_zero" if zero else "stalled_partial", "show": show_of(d), "ep": d.get("covers") or "",
+            r = raw.get(d["id"]) or {}
+            out[f"stalled:{dkey(d)}"] = {
+                "type": "no_id" if not d["id"] else "stalled_zero" if zero else "stalled_partial", "show": show_of(d), "ep": d.get("covers") or "",
+                "since": time.time() - ago(r.get("ProgressAt") or d.get("started_at")),
                 "text": f"{what(d)}: descarga parada al {pct(d.get('progress'))}, sin semillas («{d['name']}»)",
                 "options": [{"label": "cambiar de release (la marca como fallida y busca otra)",
                              "calls": [call("POST", f"/api/v1/downloads/{d['id']}/mark-failed")]}]}
@@ -902,8 +1003,8 @@ data:
         for d in mine:
             if d["phase"] in ("downloading", "waiting", "stalled", "paused", "queued") and d.get("can_act") and d.get("title_id") and d.get("kind") == "show":
                 other = wrong_season(d["name"], d.get("title") or "", seasons_of(d["title_id"]), seasons(d))
-                if other:
-                    out.pop(f"stalled:dl{d['id']}", None)  # a wrong season is the real problem
+                if other and d["id"]:
+                    out.pop(f"stalled:{dkey(d)}", None)  # a wrong season is the real problem
                     out[f"wrong:dl{d['id']}"] = {
                         "type": "wrongseries_dl", "title_id": d["title_id"], "show": show_of(d), "ep": d.get("covers") or "", "why": other,
                         "slots": sorted({e["slot_id"] for e in d.get("episodes") or []}),
@@ -911,47 +1012,83 @@ data:
                         "options": [{"label": "cambiar de release (la marca como fallida, la rechaza y busca otra)",
                                      "calls": [call("POST", f"/api/v1/downloads/{d['id']}/mark-failed")]}]}
 
-        # 3. Paused in the downloader. Not while an earlier season of the show is pending.
-        for d in mine:
-            if d["phase"] == "paused" and d.get("can_act"):
-                mine_s = seasons(d)
-                earlier = {s for s in pending.get(d.get("title_id"), set()) if mine_s and s < min(mine_s)}
-                blocked = f" (espera: temporada {', '.join(map(str, sorted(earlier)))} pendiente)" if earlier else ""
-                out[f"paused:dl{d['id']}"] = {
-                    "type": "paused_blocked" if earlier else "paused", "show": show_of(d), "ep": d.get("covers") or "",
-                    "text": f"{what(d)}: pausada en qBittorrent al {pct(d.get('progress'))}{blocked} («{d['name']}»)",
-                    "options": [{"label": "reanudarla", "calls": [call("POST", f"/api/v1/downloads/{d['id']}/resume")]}]}
-
-        # 4. Torrents SSD. Delete candidates: HolyArrs downloads already imported (done)
-        # that are still in qBittorrent and complete. Imports are copies (the SSD and the
-        # library are different disks), so a delete frees the SSD and loses nothing.
+        # 3. Torrents SSD. Delete first: HolyArrs downloads already imported (done, every
+        # slot holding a library file) that are complete in qBittorrent, biggest first, until
+        # free reaches the threshold plus a margin. Imports are copies (the SSD and the
+        # library are different disks), so a delete frees the SSD and loses nothing. If
+        # that is not enough, failed downloads (rejected releases, never imported) are a
+        # question: their data may still be wanted by hand.
         free = qb.get("/api/v2/sync/maindata")["server_state"]["free_space_on_disk"]
+        freed = 0
         if free < DISK_MIN_FREE_GB * 1e9:
+            target = (DISK_MIN_FREE_GB + DISK_MARGIN_GB) * 1e9
             tors = {t["hash"].lower(): t for t in qb.get("/api/v2/torrents/info")}
             owner = {d["hash"].lower(): d for d in mine if d.get("hash")}
+            on_disk = lambda t: t["size"] if t["progress"] >= 1 else (t.get("completed") or t["downloaded"])
             use = {}
             for h, t in tors.items():
                 d = owner.get(h)
-                k = {"needs_a_decision": "esperando decisión", "done": "ya importado"}.get(d["phase"], "de HolyArrs en curso") if d else f"de {t['category'] or 'sin categoría'}"
-                use[k] = use.get(k, 0) + (t["size"] if t["progress"] >= 1 else t["downloaded"])
+                k = {"needs_a_decision": "esperando decisión", "done": "ya importado", "failed": "fallidas"}.get(d["phase"], "de HolyArrs en curso") if d else f"de {t['category'] or 'sin categoría'}"
+                use[k] = use.get(k, 0) + on_disk(t)
             usage = ", ".join(f"{gb(v)} {k}" for k, v in sorted(use.items(), key=lambda x: -x[1]))
-            cand = sorted((tors[h] for h, d in owner.items() if d["phase"] == "done" and h in tors and tors[h]["progress"] >= 1),
-                          key=lambda t: -t["size"])[:DISK_MAX_LIST]
             head = f"SSD de torrents con {gb(free)} libres (aviso por debajo de {DISK_MIN_FREE_GB:g} GB). Ocupan: {usage}"
+            done = sorted((tors[h] for h, d in owner.items() if d["phase"] == "done" and h in tors and tors[h]["progress"] >= 1
+                           and imported(d)), key=lambda t: -t["size"])
+            cand = []
+            for t in done:
+                if free + freed >= target or len(cand) >= DISK_MAX_LIST:
+                    break
+                cand.append(t)
+                freed += t["size"]
             if cand:
-                names = "; ".join(f"{t['name'][:60]} ({gb(t['size'])})" for t in cand)
-                out["disk:" + hashlib.sha1(",".join(sorted(t["hash"].lower() for t in cand)).encode()).hexdigest()[:8]] = {
-                    "type": "disk",
+                out["disk:imported"] = {
+                    "type": "disk", "show": "SSD de torrents", "ep": "", "why": f"{len(cand)} torrents ya importados, {gb(freed)}",
                     "text": head,
-                    "options": [{"label": f"borrar {len(cand)} torrents ya importados, {gb(sum(t['size'] for t in cand))}: {names}",
+                    "options": [{"label": f"borrar {len(cand)} torrents ya importados, {gb(freed)}: " + "; ".join(f"{t['name'][:60]} ({gb(t['size'])})" for t in cand),
                                  "calls": [call("POST", "/api/v2/torrents/delete", {"hash": t["hash"].lower()}, "qbit") for t in cand]}]}
-            else:
-                out["disk:none"] = {"type": "disk_none", "text": head + ". No hay torrents ya importados que borrar.", "options": []}
+            if free + freed < DISK_MIN_FREE_GB * 1e9:
+                failed = sorted(((on_disk(tors[h]), d) for h, d in owner.items() if d["phase"] == "failed" and d["id"] and h in tors and on_disk(tors[h]) > 0),
+                                key=lambda x: -x[0])
+                if failed:
+                    size = sum(s for s, _ in failed)
+                    shows = {}
+                    for s, d in failed:
+                        shows[show_of(d)] = shows.get(show_of(d), 0) + s
+                    names = ", ".join(f"{k} {gb(v)}" for k, v in sorted(shows.items(), key=lambda x: -x[1]))
+                    out["disk:failed"] = {
+                        "type": "disk_failed",
+                        "text": head + (f". Borrando lo ya importado quedarían {gb(free + freed)}" if freed else ""),
+                        "options": [{"label": f"borrar {len(failed)} descargas fallidas (releases rechazados, nunca importados) con sus datos, {gb(size)}: {names}",
+                                     "calls": [dict(call("POST", f"/api/v1/downloads/{d['id']}/remove",
+                                                         {"delete_files": True, "turn_down": True, "search_again": False}), expect="failed")
+                                               for _, d in failed]}]}
+                elif not cand:
+                    out["disk:none"] = {"type": "disk_none", "text": head + ". No hay torrents ya importados ni fallidos que borrar.", "options": []}
 
-        # 5. Health checks that are not ok.
+        # 4. Paused in the downloader. Not while an earlier season of the show is pending,
+        # and not when what it still needs, on top of what the running downloads still
+        # need, would leave less than RESUME_FLOOR_GB free (a full SSD pauses everything,
+        # and a full NFS quota has silently zero-filled "complete" torrents before).
+        room = free + freed - RESUME_FLOOR_GB * 1e9
+        left = lambda d: (d.get("size") or 0) * (1 - (d.get("progress") or 0))
+        room -= sum(left(d) for d in mine if d["phase"] == "downloading")
+        for d in sorted((d for d in mine if d["phase"] == "paused" and d.get("can_act")), key=left):
+            mine_s = seasons(d)
+            earlier = {s for s in pending.get(d.get("title_id"), set()) if mine_s and s < min(mine_s)}
+            blocked = f" (espera: temporada {', '.join(map(str, sorted(earlier)))} pendiente)" if earlier else ""
+            kind = "no_id" if not d["id"] else "paused_blocked" if earlier else "paused_nospace" if left(d) > room else "paused"
+            if kind == "paused":
+                room -= left(d)
+            out[f"paused:{dkey(d)}"] = {
+                "type": kind, "show": show_of(d), "ep": d.get("covers") or "",
+                "text": f"{what(d)}: pausada en qBittorrent al {pct(d.get('progress'))}{blocked} («{d['name']}»)",
+                "options": [{"label": "reanudarla", "calls": [call("POST", f"/api/v1/downloads/{d['id']}/resume")]}]}
+
+        # 5. Health checks that are not ok, keyed by check (not state) so a warning that
+        # turns into an error is the same case.
         for c in get("/api/v1/health/checks")["checks"]:
             if c["state"] != "ok":
-                out[f"health:{c['key']}:{c['state']}"] = {
+                out[f"health:{c['key']}"] = {
                     "type": "health", "text": f"aviso de salud {c['subject']}: {c['state']} {c['message']}".strip(), "options": []}
 
         # 6. Subtitles: files that missed the pass mark three times or more this week.
@@ -1008,15 +1145,22 @@ data:
     def run_calls(calls, qb):
         """Run calls in order; a torrent delete re-checks its hash first. Stops at the first failure."""
         results, good = [], True
-        owner = None
+        view = None
         for c in calls:
+            if (c["kind"] == "qbit" or c.get("expect")) and view is None:
+                view = [d for d in get("/api/v1/downloads/view")["downloads"] if not d.get("outside")]
+            if c.get("expect"):  # e.g. a failed download, re-checked before its remove
+                m = re.search(r"/downloads/(\d+)/", c["path"])
+                d = next((d for d in view if m and d["id"] == int(m.group(1))), None)
+                if not d or d["phase"] != c["expect"]:
+                    results.append({"call": c, "status": "saltado", "body": f"ya no está {c['expect']}"})
+                    continue
             if c["kind"] == "qbit":
-                if owner is None:
-                    owner = {d["hash"].lower(): d for d in get("/api/v1/downloads/view")["downloads"] if d.get("hash") and not d.get("outside")}
+                owner = {d["hash"].lower(): d for d in view if d.get("hash")}
                 h = c["body"]["hash"]
                 t = qb.get("/api/v2/torrents/info?hashes=" + h)
                 d = owner.get(h)
-                if not t or t[0]["progress"] < 1 or not d or d["phase"] != "done":
+                if not t or t[0]["progress"] < 1 or not d or d["phase"] != "done" or not imported(d):
                     results.append({"call": c, "status": "saltado", "body": "ya no está, o no está importado y completo"})
                     continue
                 status = qb.post("/api/v2/torrents/delete", {"hashes": h, "deleteFiles": "true"})
@@ -1047,6 +1191,12 @@ data:
         st.setdefault("msg_seq", 0)
         st.setdefault("probes", {})
         st.setdefault("swaps", {})
+        st.setdefault("first", {})       # case key -> first seen (WAIT)
+        st.setdefault("log", [])         # automatic fixes since the last daily summary
+        st.setdefault("digest_day", datetime.now(ZoneInfo("Europe/Madrid")).date().isoformat())  # date of the last daily summary
+        if "asked" not in st:            # case key -> {type, at}: when a person was last told
+            st["asked"] = {p["key"]: {"type": p.get("type"), "at": p["created"]}
+                           for p in st["proposals"].values() if p["status"] == "pending"}
         for p in st["proposals"].values():  # proposals from before calls had a kind
             for o in p.get("options", []):
                 for c in o["calls"]:
@@ -1062,10 +1212,26 @@ data:
 
 
     def new_id(st, key):
-        n = 4
+        """A fresh id, for an automatic fix."""
+        n = 5
         while True:
             pid = hashlib.sha1(f"{key}{time.time()}".encode()).hexdigest()[:n]
             if pid not in st["proposals"] and not pid.isdigit():
+                return pid
+            n += 1
+
+
+    def case_id(st, key):
+        """The id a question about this case keeps: the one already open for it, else a
+        hash of the key, so the same case always reads the same in Telegram."""
+        for pid, p in st["proposals"].items():
+            if p["key"] == key and p["status"] in ("pending", "dismissed") and not p.get("auto"):
+                return pid
+        n = 4
+        while True:
+            pid = hashlib.sha1(key.encode()).hexdigest()[:n]
+            p = st["proposals"].get(pid)
+            if not pid.isdigit() and (p is None or (p["key"] == key and not p.get("auto"))):
                 return pid
             n += 1
 
@@ -1089,6 +1255,9 @@ data:
         "held_lang_ok": "importado, Whisper oye el audio original ({why})",
         "held_lang_wrong": "sin audio original ({why}), busco otra versión",
         "pack_ok": "pack importado",
+        "pack_better": "pack importado, sustituye ficheros con menos puntos",
+        "stalled_partial": "parada un día sin avanzar, busco otra versión",
+        "disk": "borrados {why}",
         "wrongseries": "era de «{why}», busco otra versión",
         "wrongseries_dl": "bajaba «{why}», busco otra versión",
         "redundant": "descarga sobrante borrada ({why})",
@@ -1124,16 +1293,61 @@ data:
         return "\n".join(lines)
 
 
-    def scan(st, qb):
+    def ask_message(st, pids, head):
+        """A numbered message with these cases, so «sí 1 3» can answer it."""
+        props = st["proposals"]
+        st["msg_seq"] += 1
+        n = st["msg_seq"]
+        fixes = [pid for pid in pids if props[pid]["options"]]
+        order = fixes + [pid for pid in pids if not props[pid]["options"]]
+        st["messages"][str(n)] = {"sent": time.time(), "cases": order}
+        out = [head.format(n=n, k=len(order), s="s" if len(order) > 1 else "")]
+        out += [render(pid, props[pid], i + 1) for i, pid in enumerate(order)]
+        if fixes:
+            out.append("¿Lo arreglo así? Responde «sí 1 3», «sí 2b», «no 2» o «sí a todo», o «sí» citando un caso.")
+        return "\n\n".join(out)
+
+
+    def digest(st, notes, autos):
+        """The daily summary: questions still open after a day, notices, and what was fixed."""
+        now, props = time.time(), st["proposals"]
+        parts = []
+        old = [pid for pid, p in props.items() if p["status"] == "pending"
+               and now - st["asked"].get(p["key"], {}).get("at", now) >= DAY]
+        if old:
+            parts.append(ask_message(st, old, "HolyArrs #{n}, resumen diario. Siguen sin respuesta {k} caso{s}:"))
+            for pid in old:
+                st["asked"][props[pid]["key"]]["at"] = now
+        if notes:
+            parts.append(("HolyArrs, avisos:" if not old else "Avisos:") + "\n" + "\n".join(f"• {c['text'][:300]}" for c in notes))
+        if autos:
+            parts.append(("HolyArrs, arreglado solo en las últimas 24 h:" if not (old or notes) else "Arreglado solo en las últimas 24 h:")
+                         + "\n" + render_autos(autos))
+        return "\n\n".join(parts)
+
+
+    def scan(st, qb, dry=False):
+        """One pass. Fixes the auto cases, asks once about a new case that needs a person,
+        and once a day (DIGEST_HOUR) sends the summary. Prints only when there is news."""
         now = time.time()
         cur = cases(qb, st["probes"], st["swaps"])
         props = st["proposals"]
         for p in props.values():
-            if p["status"] in ("pending", "dismissed") and p["key"] not in cur:
-                p["status"], p["closed"] = "resolved", now
-        asks, autos = [], []
+            gone = p["key"] not in cur
+            if p["status"] == "pending" and (gone or POLICY.get(cur[p["key"]]["type"]) in ("notice", "skip")):
+                p["status"], p["closed"] = "resolved", now  # notices and skips are no longer questions
+            elif p["status"] == "dismissed" and gone and now - p.get("closed", now) > 7 * DAY:
+                p["status"] = "resolved"
+        for k in [k for k in st["first"] if k not in cur]:
+            del st["first"][k]
+        for k in [k for k, a in st["asked"].items() if k not in cur and now - a["at"] > DAY]:
+            del st["asked"][k]
+        # A show whose swap loop is a question already: its swaps wait for the answer.
+        looping = {p.get("title_id") for p in props.values() if p.get("type") == "stuck" and p["status"] in ("pending", "dismissed")}
+        asks, notes, autos = [], [], []
         for key, c in cur.items():
             pol = POLICY.get(c["type"], "ask")
+            first = st["first"].setdefault(key, now)
             if pol == "skip":
                 continue
             same = [p for p in props.values() if p["key"] == key]
@@ -1145,60 +1359,73 @@ data:
                     for p in same):
                 for p in pend:
                     p["status"], p["closed"] = "superseded", now
-            if any(p["status"] in ("pending", "dismissed")
-                   or (p["status"] in ("applied", "failed") and now - p.get("closed", 0) < REAPPLY_GRACE_S) for p in same):
+            if now - (c.get("since") or first) < WAIT.get(c["type"], 0):
                 continue
-            if pol == "auto" and any(p.get("auto") and p.get("type") == c["type"] for p in same):
+            if c["type"] in SWAP_TYPES and c.get("title_id") in looping:
+                continue
+            if pol == "notice":
+                notes.append(c)
+                continue
+            if any(p["status"] == "dismissed" and FAMILY.get(p.get("type"), p.get("type")) == FAMILY.get(c["type"], c["type"]) for p in same):
+                continue
+            if any(p["status"] in ("applied", "failed") and now - p.get("closed", 0) < REAPPLY_GRACE_S for p in same):
+                continue
+            if pol == "auto" and c["type"] not in RECUR_OK and any(p.get("auto") and p.get("type") == c["type"] for p in same):
                 pol = "ask"  # the same fix already ran and the case came back: a person decides now
             if pol == "auto" and c["type"] in SWAP_TYPES:
-                if any(sum(1 for t in st["swaps"].get(str(sl), []) if now - t < 86400) >= SWAPS_PER_SLOT_DAY for sl in c.get("slots", [])):
+                if any(sum(1 for t in st["swaps"].get(str(sl), []) if now - t < DAY) >= SWAPS_PER_SLOT_DAY for sl in c.get("slots", [])):
                     # Each swap blocklists a release, so repeats should converge. Three in a
                     # day on one episode means HolyArrs keeps finding wrong ones: ask.
                     pol = "ask"
                     c = {**c, "text": c["text"] + f" Ya van {SWAPS_PER_SLOT_DAY} cambios hoy en estos episodios y sigue eligiendo otra temporada: decide tú."}
-            pid = new_id(st, key)
-            props[pid] = p = {"key": key, "status": "pending", "created": now, **c}
             if pol == "auto" and c["options"] and all(allowed(x) for x in c["options"][0]["calls"]):
-                if os.environ.get("STEWARD_DRY_AUTO"):  # tests: say what auto would do, do nothing
-                    del props[pid]
+                pid = new_id(st, key)
+                if dry:
                     autos.append({**c, "pid": pid, "good": True})
                     continue
-                p["auto"] = True
+                props[pid] = p = {"key": key, "status": "pending", "created": now, "auto": True, **c}
                 good, results = run_calls(c["options"][0]["calls"], qb)
                 if good and c["type"] in SWAP_TYPES:
                     for sl in c.get("slots", []):
                         st["swaps"].setdefault(str(sl), []).append(now)
                 outcome(p, good, results, "a")
                 autos.append({**c, "pid": pid, "good": good})
-            else:
-                asks.append(pid)
-        for pid in [k for k, p in props.items() if p["status"] not in ("pending", "dismissed") and now - p.get("closed", now) > 30 * 86400]:
+                continue
+            # A question. The case keeps its id; a person hears about it once, again only
+            # when it changes kind, and otherwise in the daily summary after a day.
+            pid = case_id(st, key)
+            old = props.get(pid)
+            props[pid] = {"key": key, "status": "pending", "created": old["created"] if old and old["status"] == "pending" else now, **c}
+            a = st["asked"].get(key)
+            if a and FAMILY.get(a.get("type"), a.get("type")) == FAMILY.get(c["type"], c["type"]):
+                continue
+            st["asked"][key] = {"type": c["type"], "at": now}
+            asks.append(pid)
+
+        # The log of automatic fixes only keeps the short fields render_autos needs.
+        st["log"] += [{k: a.get(k) for k in ("show", "ep", "type", "why", "good", "text", "pid")} | {"options": [{"label": a["options"][0]["label"]}]}
+                      for a in autos if not dry]
+        for pid in [k for k, p in props.items() if p["status"] not in ("pending", "dismissed") and now - p.get("closed", now) > 30 * DAY]:
             del props[pid]
         for k in list(st["swaps"]):
-            st["swaps"][k] = [t for t in st["swaps"][k] if now - t < 86400]
+            st["swaps"][k] = [t for t in st["swaps"][k] if now - t < DAY]
             if not st["swaps"][k]:
                 del st["swaps"][k]
-        for k in [k for k, v in st["probes"].items() if now - v.get("at", now) > 30 * 86400]:
+        for k in [k for k, v in st["probes"].items() if now - v.get("at", now) > 30 * DAY]:
             del st["probes"][k]
-        for m in [k for k, m in st["messages"].items() if now - m["sent"] > 30 * 86400]:
+        for m in [k for k, m in st["messages"].items() if now - m["sent"] > 30 * DAY]:
             del st["messages"][m]
-        if not asks and not autos:
-            return ""
+
         out = []
         if asks:
-            st["msg_seq"] += 1
-            n = st["msg_seq"]
-            fixes = [pid for pid in asks if props[pid]["options"]]
-            notes = [pid for pid in asks if not props[pid]["options"]]
-            order = fixes + notes
-            st["messages"][str(n)] = {"sent": now, "cases": order}
-            out.append(f"HolyArrs #{n}, {len(order)} caso{'s' if len(order) > 1 else ''}:")
-            out += [render(pid, props[pid], i + 1) for i, pid in enumerate(order)]
-            if fixes:
-                out.append("¿Lo arreglo así? Responde «sí 1 3», «sí 2b», «no 2» o «sí a todo», o «sí» citando un caso.")
-        if autos:
-            out.append(("Arreglado solo (simulado):" if os.environ.get("STEWARD_DRY_AUTO") else "Arreglado solo:") + "\n" + render_autos(autos))
-        return "\n\n".join(out)
+            out.append(ask_message(st, asks, "HolyArrs #{n}, {k} caso{s}:"))
+        local = datetime.now(ZoneInfo("Europe/Madrid"))
+        if dry:
+            out.append("(simulado) Resumen diario si tocara ahora:\n" + (digest(st, notes, st["log"] + autos) or "(vacío)"))
+        elif local.hour >= DIGEST_HOUR and st["digest_day"] != local.date().isoformat():
+            out.append(digest(st, notes, st["log"]))
+            st["log"], st["digest_day"] = [], local.date().isoformat()
+        return "\n\n".join(o for o in out if o)
 
 
     def apply(st, pid, opt, dry, qb):
@@ -1224,7 +1451,7 @@ data:
             p["status"], p["closed"] = "resolved", time.time()
             return f"El caso {pid} ya no existe; no hago nada."
         # A disk list may shrink or grow while waiting; each delete re-checks its own torrent.
-        if p.get("type") != "disk" and [x["calls"] for x in cur["options"]] != [x["calls"] for x in p["options"]]:
+        if p.get("type") not in ("disk", "disk_failed") and [x["calls"] for x in cur["options"]] != [x["calls"] for x in p["options"]]:
             p["status"], p["closed"] = "resolved", time.time()
             return f"El caso {pid} ha cambiado desde la propuesta; no hago nada. El próximo escaneo lo propondrá de nuevo."
         if dry:
@@ -1339,7 +1566,7 @@ data:
             dry = "--dry-run" in argv
             args = [a for a in argv[1:] if a != "--dry-run"]
             if cmd == "scan":
-                out = scan(st, Qbit())
+                out = scan(st, Qbit(), dry)
             elif cmd == "reply" and len(args) == 2:
                 out = reply(st, args[0], args[1], dry, Qbit())
             elif cmd == "list":
