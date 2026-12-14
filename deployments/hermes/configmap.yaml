@@ -691,7 +691,15 @@ data:
     # Other names releases use for a season, keyed by HolyArrs' season name (normalized).
     # HolyArrs only has the TMDB name, so a Japanese romanization would slip through.
     SEASON_ALIASES = {
-        "thousand year blood war": ["sennen kessen hen"],  # Bleach S2, 千年血戦篇 romanized
+        # Bleach TYBW: 千年血戦篇 romanized, and the subtitles of its parts 2-4
+        "thousand year blood war": ["sennen kessen", "ketsubetsu tan", "soukoku tan", "kashin hen", "tybw"],
+    }
+
+    # Season names by title id, replacing HolyArrs' own. HolyArrs names seasons by TMDB's
+    # numbering even when an episode group numbers the show, so a grouped show carries a
+    # name on the wrong season. Seasons not listed here count as unnamed.
+    SEASON_NAMES = {
+        376: {17: "Thousand-Year Blood War"},  # Bleach in TVDB Order: TMDB's S2 name lands on S2 (episodes 21-41)
     }
 
 
@@ -737,7 +745,10 @@ data:
 
     def seasons_of(title_id):
         if title_id not in _SEASONS:
-            _SEASONS[title_id] = get(f"/api/v1/titles/{title_id}/seasons").get("seasons", [])
+            seasons = get(f"/api/v1/titles/{title_id}/seasons").get("seasons", [])
+            if title_id in SEASON_NAMES:
+                seasons = [dict(s, name=SEASON_NAMES[title_id].get(s["number"], "")) for s in seasons]
+            _SEASONS[title_id] = seasons
         return _SEASONS[title_id]
 
 
