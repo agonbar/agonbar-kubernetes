@@ -1,0 +1,196 @@
+# Astrolibro, our fork of BookOrbit (gitea agonbar/astrolibro), next to the official one
+# (bookorbit.yml) to compare them over the same books. It has its own database, its own
+# data volume and sees the books read-only.
+# The image line is rewritten by the fork's scripts/astrolibro/deploy.sh; do not edit it by hand.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+    name: astrolibro
+    namespace: piracy
+    labels:
+        app: astrolibro
+spec:
+    strategy:
+        type: Recreate
+    replicas: 1
+    selector:
+        matchLabels:
+            app: astrolibro
+    template:
+        metadata:
+            labels:
+                app: astrolibro
+        spec:
+            imagePullSecrets:
+                # read:package token on the private registry
+                - name: astrolibro-registry
+            initContainers:
+                # A new NFS volume belongs to root. Own its top directory once; the
+                # entrypoint's recursive chown is off (it crashlooped BookOrbit).
+                - name: data-owner
+                  image: busybox:1.37
+                  command: ["chown", "1000:1000", "/data"]
+                  volumeMounts:
+                      - name: data
+                        mountPath: /data
+            containers:
+                - name: astrolibro
+                  image: gitea.adriangonzalezbarbosa.eu/mirrors/astrolibro:v3.12.0-astrolibro.2@sha256:bfdf42ad36ec56a2edcc81b4a034ce0965095926d01224df66f08224fe7a3a9b
+                  imagePullPolicy: IfNotPresent
+                  env:
+                      - name: APP_URL
+                        value: https://astrolibro.${BASE_DOMAIN}
+                      - name: TZ
+                        value: Europe/Madrid
+                      - name: POSTGRES_HOST
+                        value: 192.168.0.29
+                      - name: POSTGRES_PORT
+                        value: "5432"
+                      - name: POSTGRES_DB
+                        value: astrolibro
+                      - name: POSTGRES_USER
+                        value: astrolibro
+                      # On its own volume. BookOrbit's dock is on the torrents share,
+                      # which is deliberately not mounted here.
+                      - name: BOOK_DOCK_PATH
+                        value: /data/book-dock
+                      - name: LIBRARY_BROWSE_ROOT
+                        value: /library
+                      - name: BOOKORBIT_FIX_PERMISSIONS
+                        value: "false"
+                      # A browser cannot attest; without this the story guide, reading
+                      # help and word timings answer 403.
+                      - name: ASTROLIBRO_DISABLE_APP_ATTEST
+                        value: "true"
+                      # NInfer on work-vm-00 is shared and slow under load.
+                      - name: ASTROLIBRO_READING_HELP_TIMEOUT_MS
+                        value: "300000"
+                      - name: ASTROLIBRO_READING_HELP_CAREFUL_TIMEOUT_MS
+                        value: "600000"
+                  envFrom:
+                      # POSTGRES_PASSWORD, JWT_SECRET, SETUP_BOOTSTRAP_TOKEN,
+                      # BOOK_REQUEST_ENCRYPTION_KEY, AI_ENCRYPTION_KEY
+                      - secretRef:
+                            name: astrolibro
+                  ports:
+                      - containerPort: 3000
+                        protocol: TCP
+                  volumeMounts:
+                      - name: data
+                        mountPath: /data
+                      - name: media
+                        mountPath: /library
+                        readOnly: true
+                  startupProbe:
+                      httpGet:
+                          path: /api/v1/health
+                          port: 3000
+                      periodSeconds: 10
+                      timeoutSeconds: 5
+                      failureThreshold: 30
+                  readinessProbe:
+                      httpGet:
+                          path: /api/v1/health
+                          port: 3000
+                      periodSeconds: 15
+                      timeoutSeconds: 5
+                      failureThreshold: 3
+                  livenessProbe:
+                      tcpSocket:
+                          port: 3000
+                      periodSeconds: 30
+                      timeoutSeconds: 5
+                      failureThreshold: 3
+                  resources:
+                      requests:
+                          memory: 768Mi
+                          cpu: 250m
+                      limits:
+                          memory: 3Gi
+                          cpu: "2"
+            volumes:
+                - name: data
+                  persistentVolumeClaim:
+                      claimName: astrolibro-data
+                - name: media
+                  nfs:
+                      server: 192.168.0.29
+                      path: /mnt/RAID/docker/media
+                      readOnly: true
+            # Same placement as bookorbit.yml.
+            nodeSelector:
+                svccontroller.k3s.cattle.io/lbpool: lamg
+            affinity:
+                nodeAffinity:
+                    requiredDuringSchedulingIgnoredDuringExecution:
+                        nodeSelectorTerms:
+                            - matchExpressions:
+                                - key: kubernetes.io/hostname
+                                  operator: NotIn
+                                  values:
+                                      - nas00
+                                      - orange-pi5
+                    preferredDuringSchedulingIgnoredDuringExecution:
+                        - weight: 100
+                          preference:
+                              matchExpressions:
+                                  - key: kubernetes.io/hostname
+                                    operator: In
+                                    values:
+                                        - nas02-k3s
+
+---
+kind: Service
+apiVersion: v1
+metadata:
+    name: astrolibro
+    namespace: piracy
+spec:
+    selector:
+        app: astrolibro
+    ports:
+        - protocol: TCP
+          port: 3000
+          targetPort: 3000
+          name: http
+
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+    name: astrolibro-https
+    namespace: piracy
+    annotations:
+        cert-manager.io/cluster-issuer: letsencrypt-prod
+spec:
+    ingressClassName: traefik
+    rules:
+        - host: astrolibro.${BASE_DOMAIN}
+          http:
+              paths:
+                  - pathType: Prefix
+                    path: /
+                    backend:
+                        service:
+                            name: astrolibro
+                            port:
+                                number: 3000
+    tls:
+        - secretName: astrolibro.${BASE_DOMAIN}
+          hosts:
+              - astrolibro.${BASE_DOMAIN}
+
+---
+# Covers and thumbnails, ~205 KB a book; the text libraries are ~85k books.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+    name: astrolibro-data
+    namespace: piracy
+spec:
+    accessModes:
+        - ReadWriteOnce
+    storageClassName: truenas-nfs-ssd-lan
+    resources:
+        requests:
+            storage: 40Gi
