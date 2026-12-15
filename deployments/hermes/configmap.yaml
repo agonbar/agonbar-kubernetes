@@ -615,7 +615,7 @@ data:
     KUBECTL = "/usr/local/bin/kubectl"
     KUBECONFIG = os.environ.get("STEWARD_KUBECONFIG", "/opt/data/.kube/config")
     MEDIA_POD = ("piracy", "deploy/bookorbit")
-    WHISPER = os.environ.get("STEWARD_WHISPER", "http://work-vm-00:18911/v1/audio/transcriptions")
+    WHISPER = os.environ.get("STEWARD_WHISPER", "http://work-vm-00:8911/v1/audio/transcriptions")
     LANG_SURE = 0.85      # one sample this sure decides
     LANG_AGREE = 0.6      # two samples that agree decide when each is this sure, or one is LANG_SURE
     RUNTIME_SLACK = 0.3   # a pack file's length may differ this much from the episode runtime
