@@ -2,6 +2,12 @@
 # zigbee2mqtt does not run in the cluster here: it is a TrueNAS app on nas03,
 # where the CC2531 stick is plugged in, and reaches this broker through the
 # kube-vip-aya VIP (192.168.1.26:1883).
+#
+# Every client logs in: users and passwords come from the mqtt-users
+# SealedSecret (mqtt-sealedsecret.yaml), written by
+# ~/dotfiles/scripts/homelab/aya-mqtt-secrets.sh. EMQX imports bootstrap.json
+# only into an empty user table, and the data dir is not persisted, so a
+# restart of this pod picks up a rotation.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -30,6 +36,12 @@ spec:
           env:
             - name: EMQX_AUTHORIZATION__NO_MATCH
               value: "allow"
+            - name: EMQX_AUTHENTICATION
+              value: '[{mechanism = password_based, backend = built_in_database, user_id_type = username, bootstrap_file = "/etc/emqx-users/bootstrap.json", bootstrap_type = plain}]'
+          volumeMounts:
+            - name: users
+              mountPath: /etc/emqx-users
+              readOnly: true
           ports:
             - containerPort: 1883
               name: mqtt
@@ -62,6 +74,12 @@ spec:
             requests:
               cpu: 5m
               memory: 30Mi
+      volumes:
+        - name: users
+          secret:
+            secretName: mqtt-users
+            items:
+              - {key: bootstrap.json, path: bootstrap.json}
       nodeSelector:
         svccontroller.k3s.cattle.io/lbpool: aya
       tolerations:
