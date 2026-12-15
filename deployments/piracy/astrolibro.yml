@@ -25,11 +25,15 @@ spec:
                 # read:package token on the private registry
                 - name: astrolibro-registry
             initContainers:
-                # A new NFS volume belongs to root. Own its top directory once; the
-                # entrypoint's recursive chown is off (it crashlooped BookOrbit).
+                # A new NFS volume belongs to root, and so would the directories the
+                # entrypoint makes on it. Create and own them here; its recursive
+                # chown is off (it crashlooped BookOrbit).
                 - name: data-owner
                   image: busybox:1.37
-                  command: ["chown", "1000:1000", "/data"]
+                  command:
+                      - sh
+                      - -c
+                      - cd /data && mkdir -p covers book-bucket book-dock && chown 1000:1000 . covers book-bucket book-dock
                   volumeMounts:
                       - name: data
                         mountPath: /data
