@@ -6,8 +6,8 @@
 #
 # Pinned to rpi-01 because the UPS is plugged in there. Privileged because the
 # container needs the host's hidraw device node; there is no network exposure.
-# Real power reads 0 on this model, so it publishes apparent power (VA) from the
-# load percentage and the 400 VA rating.
+# Real power reads 0 on this model, so it publishes apparent power (VA) as
+# output voltage times current.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -70,7 +70,7 @@ data:
                 'battery_v': round(S(131) / 32, 2),
                 'temperature': round(S(135) / 128, 1),
                 'load': round(R(138) / 256, 1),
-                'apparent_power': round(R(138) / 256 * NOMINAL_VA / 100),
+                'apparent_power': round(R(142) / 64 * R(140) / 32),
                 'current': round(R(140) / 32, 2),
                 'output_v': round(R(142) / 64, 1),
                 'frequency': round(R(144) / 128, 2),
@@ -78,7 +78,6 @@ data:
                 'input_v': round(R(151) / 64, 1),
             }
 
-    NOMINAL_VA = int(os.environ.get('NOMINAL_VA', '400'))
     BASE = 'sai'
     SENSORS = [  # key, name, unit, device_class, state_class
         ('input_v', 'Tensión entrada', 'V', 'voltage', 'measurement'),
@@ -183,7 +182,7 @@ spec:
         app: sai-exporter
       annotations:
         # Bump to roll the pod when the ConfigMap changes.
-        sai-exporter/config-rev: "2"
+        sai-exporter/config-rev: "3"
     spec:
       # The Service named mqtt would inject MQTT_PORT=tcp://..., clashing with ours.
       enableServiceLinks: false
@@ -198,7 +197,6 @@ spec:
               valueFrom:
                 secretKeyRef: {name: mqtt-users, key: sai-password}
             - {name: SERIAL, value: 5S2317T05574}
-            - {name: NOMINAL_VA, value: "400"}
           volumeMounts:
             - {name: app, mountPath: /app, readOnly: true}
           resources:
