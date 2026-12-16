@@ -64,6 +64,8 @@ data:
 
     @web.middleware
     async def guard(request, handler):
+        if request.headers.get("X-Forwarded-Proto") == "http":
+            raise web.HTTPPermanentRedirect(f"https://{request.host}/")
         public = request.path in ("/", "/app.js", "/app.css", "/salud", "/api/entrar")
         if not public and not signed_in(request):
             raise web.HTTPUnauthorized()
