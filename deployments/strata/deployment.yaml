@@ -1,30 +1,17 @@
-# Strata (github.com/Niko1221/Strata): Swift-1.5 Heretic V2 IQ3_S-85G (un
-# Qwen3.8-Flash-Next sin rechazos, ADR-62/ADR-63) a 256K de contexto en la A2000
-# de kubernetes-10. Hasta el 2026-11-14 fue el IQ3_XXS, que sigue en disco con
-# su config (strata-iq3_xxs-v0213.json) para volver a él. Los modelos y las
-# configs viven en el SSD raíz del nodo (/var/lib/strata-ssd).
-# No en el HDD (scsi1, /var/lib/strata): el prefill lee el shard PLE con E/S
-# directa, y con prompts largos el raidz2 mecánico dejaba al motor 60 s sin
-# avanzar, y el vigilante de Strata lo reiniciaba.
-# Con 70 GiB de VM el motor no usa el modo low-RAM: copia los expertos (46,9 GiB
-# los de Heretic, 40 los del IQ3_XXS) a RAM fijada (mlock, por eso k3s corre con
-# LimitMEMLOCK=infinity) en cada arranque, unos 2 min.
-# Imagen construida en el propio nodo con scripts/strata-build-image.sh (v0.2.13,
-# motor 0.1.59, sm_86). El entrypoint de la v0.2.x (strata launch) movería
-# /data/models, packs y mtp a /data/Strata-data y rompería la vuelta a 296b59d2,
-# así que el contenedor arranca serve/server.py directamente con una config de
-# /data/config. Las del motor nuevo son *-v0213.json y strata-heretic-v2.json;
-# strata-iq3_xxs.json y /data/mtp son de la imagen vieja y no se tocan. Modelos y
-# packs van en solo lectura; el MTP del motor nuevo es una copia (/data/mtp-v0213).
-# Vuelta atrás: al IQ3_XXS con este motor, la config strata-iq3_xxs-v0213.json;
-# al motor viejo, git revert de 04de04b y d66db66 (imagen 296b59d2, env MODEL...).
-# Strata atiende una generación cada vez. Delante, en el mismo pod, va
-# strata-gateway (scripts/strata-gateway): sirve el 8080 del Service y deja pasar
-# las peticiones por prioridad de cliente (cabecera X-Strata-Priority:
-# hot|batch|research|junior, sin ella hot). Strata escucha en el 8081 (--port).
-# El gateway abre además el 8082 (AUTH_PORT), que pide la clave del Secret
-# strata-api-key: es el que publica tailnet.yaml en el tailnet. El 8080 sigue
-# sin clave para el clúster, donde el 8081 de Strata está abierto de todos modos.
+# Strata (the name stays, so do strata.senseizero.lan, the Service and the key):
+# since 2026-12-16 it is NInfer (github.com/iamwavecut/ninfer-all) with Qwen4-35B-A3B
+# dealignai + Multilingual Fix on ISTA's GSQ-RCO IQ3_S, the winner of ADR-8 (uncensored,
+# no CJK leaks in long Spanish sessions, same quality as stock Qwen4). Same NInfer image
+# as work-vm-00's llm-prod. A2000 12 GB: 1 context of 262144, experts in pinned host RAM
+# (k3s runs with LimitMEMLOCK=infinity), MTP, text only. Model files on the node's root
+# SSD, /var/lib/strata-ssd/ninfer (the model and the Q8_0 n-gram table).
+# The model answers to qwen4-35b-a3b and to the names clients already send: work-vm-00's
+# aliases (local, gemma-4-12b, swift-1.5-27b...) and Strata's old swift-1.5-heretic-v2-iq3_s-85g.
+# In front, in the same pod, strata-gateway (scripts/strata-gateway) serves the Service's 8080
+# and lets requests through by client priority (X-Strata-Priority: hot|batch|research|junior,
+# hot without it). NInfer listens on 8081 with no key. The gateway also opens 8082 (AUTH_PORT),
+# which asks for the strata-api-key Secret: that is what tailnet.yaml publishes.
+# The old Strata engine (Swift-1.5 Heretic V2) and its models were deleted on 2026-12-16.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -33,7 +20,7 @@ metadata:
   labels:
     app: strata
 spec:
-  replicas: 0  # parado 2026-12-12 (ADR-8): GPU y RAM de kubernetes-10 para la evaluación de Qwen4; no borrar nada
+  replicas: 1
   strategy:
     type: Recreate  # una GPU y un hostPath
   selector:
@@ -51,16 +38,14 @@ spec:
         - name: ghcr-agonbar
       terminationGracePeriodSeconds: 60
       containers:
-        - name: strata
-          image: ghcr.io/agonbar/strata:d2f09647
-          workingDir: /opt/strata/terminal
-          command:
-            - /opt/strata/terminal/python/bin/python3
-            - serve/server.py
-            - --engine=strata
-            - --config=/data/config/strata-heretic-v2.json
+        - name: ninfer
+          image: ghcr.io/iamwavecut/ninfer-all@sha256:efd0c080a4e006b57f7dc99594591fbeed14ce900d1c01af2079ec8895062f8f
+          args:
+            - serve
+            - --models-preset=/presets/models.ini
+            - --models-max=1
+            - --host=0.0.0.0
             - --port=8081
-            - --no-api-key  # el gateway pone la clave en el 8082
           ports:
             - name: engine
               containerPort: 8081
@@ -68,8 +53,8 @@ spec:
             httpGet:
               path: /health
               port: engine
-            periodSeconds: 30
-            failureThreshold: 180  # 90 min: el primer arranque monta el MTP y lee 76 GB del HDD
+            periodSeconds: 15
+            failureThreshold: 80  # 20 min: loads 17 GB and pins the experts
           readinessProbe:
             httpGet:
               path: /health
@@ -85,21 +70,17 @@ spec:
           resources:
             requests:
               cpu: "4"
-              memory: 60Gi
+              memory: 24Gi
               nvidia.com/gpu: 1
             limits:
-              memory: 66Gi
+              memory: 48Gi
               nvidia.com/gpu: 1
           volumeMounts:
-            - name: data
-              mountPath: /data
-            - name: data
-              mountPath: /data/models
-              subPath: models
+            - name: models
+              mountPath: /models
               readOnly: true
-            - name: data
-              mountPath: /data/packs
-              subPath: packs
+            - name: presets
+              mountPath: /presets
               readOnly: true
         - name: gateway
           image: ghcr.io/agonbar/strata-gateway:26c85abb
@@ -136,7 +117,31 @@ spec:
             limits:
               memory: 1Gi  # cuerpos con imágenes de hasta 256 MiB
       volumes:
-        - name: data
+        - name: models
           hostPath:
-            path: /var/lib/strata-ssd/data
+            path: /var/lib/strata-ssd/ninfer
             type: Directory
+        - name: presets
+          configMap:
+            name: strata-ninfer
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: strata-ninfer
+  namespace: strata
+data:
+  models.ini: |
+    [qwen4-35b-a3b]
+    model = /models/Qwen4-35B-A3B-dealignai-mfix-IQ3_S-ninfer-v3.ninfer
+    alias = swift-1.5-heretic-v2-iq3_s-85g, local, gemma-4-12b, gemma-4-12b-00, swift-1.5-27b, swift-1.5-27b-nothink, swift-1.5-27b-work-vm-00
+    load-on-startup = true
+    ngram-table = /models/Qwen4-35B-A3B-ngram-table-Q8_0-ninfer-v3.ninfer
+    max-context = 262144
+    max-concurrency = 1
+    kv-capacity = 262144
+    kv-dtype = rk8v4
+    expert-residency = host
+    spec = mtp
+    draft-tokens = 3
+    structured-output = true
