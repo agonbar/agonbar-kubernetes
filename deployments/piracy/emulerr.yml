@@ -108,10 +108,32 @@ spec:
                       limits:
                           memory: 512Mi
                           cpu: 1000m
+                # Emulerr speaks a subset of the qBittorrent API and has no
+                # app/version route, only app/webapiVersion. HolyArrs checks
+                # health with app/version, got a 404 every check and marked
+                # Emulerr down every 80 s. This proxy answers app/version from
+                # webapiVersion and passes everything else through.
+                - name: version-shim
+                  image: nginx:mainline-alpine
+                  ports:
+                      - containerPort: 3001
+                        protocol: TCP
+                  volumeMounts:
+                      - name: version-shim
+                        mountPath: /etc/nginx/conf.d
+                  resources:
+                      requests:
+                          memory: 8Mi
+                          cpu: 1m
+                      limits:
+                          memory: 64Mi
             volumes:
                 - name: config
                   persistentVolumeClaim:
                       claimName: emulerr-config-nfs
+                - name: version-shim
+                  configMap:
+                      name: emulerr-version-shim
                 - name: downloads
                   nfs:
                       server: 192.168.0.29
@@ -133,9 +155,28 @@ spec:
     - name: web
       protocol: TCP
       port: 3000
-      targetPort: 3000
+      targetPort: 3001
   selector:
     app: emulerr
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: emulerr-version-shim
+  namespace: piracy
+data:
+  default.conf: |
+    server {
+      listen 3001;
+      client_max_body_size 32m;
+      proxy_set_header Host $http_host;
+      location = /api/v2/app/version {
+        proxy_pass http://127.0.0.1:3000/api/v2/app/webapiVersion;
+      }
+      location / {
+        proxy_pass http://127.0.0.1:3000;
+      }
+    }
 ---
 apiVersion: v1
 kind: Service
