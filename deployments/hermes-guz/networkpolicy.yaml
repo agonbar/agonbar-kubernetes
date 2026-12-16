@@ -1,0 +1,52 @@
+# Default deny. Nothing calls in (Telegram is polling, the probes come from the
+# node). Out: DNS, Home Assistant, the two models, whisper and public internet.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: hermes-guz
+  namespace: hermes-guz
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: lamg
+          podSelector:
+            matchLabels:
+              app: homeassistant
+      ports:
+        - port: 8123
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: strata
+      ports:
+        - port: 8080
+    # work-vm-00 over the tailnet: Qwen4 (8080) and the whisper bridge (7891).
+    - to:
+        - ipBlock:
+            cidr: 100.72.0.8/32
+      ports:
+        - port: 8080
+        - port: 7891
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 169.254.0.0/16

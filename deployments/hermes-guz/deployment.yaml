@@ -1,0 +1,184 @@
+# A second, separate Hermes for the user's father, so he can ask an AI for help
+# with the Home Assistant in the lamg namespace. See deployments/hermes for the
+# image, probe and model notes; only the differences are explained here.
+#
+# It is much narrower than deployments/hermes on purpose: no ServiceAccount
+# token, no terminal, no file or code tools, no knowledge vault. All it has is
+# web search and the "casa" MCP server, a sidecar that is the only holder of
+# the Home Assistant token and that asks him before anything delicate.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hermes-guz
+  namespace: hermes-guz
+  labels:
+    app: hermes-guz
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: hermes-guz
+  template:
+    metadata:
+      labels:
+        app: hermes-guz
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        workload: agents
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: hermes-guz-data
+        - name: config
+          configMap:
+            name: hermes-guz-config
+        - name: casa
+          configMap:
+            name: hermes-guz-casa
+        - name: tmp
+          emptyDir: {}
+      initContainers:
+        - name: seed-data
+          image: nousresearch/hermes-agent:v0.23.2@sha256:d6746a084e9341baada483e3d6210444d3c1aeb7c130f0915150065fb2851459
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              [ -f /opt/data/config.yaml ] || cp /config/config.yaml /opt/data/config.yaml
+              cp /config/SOUL.md /opt/data/SOUL.md
+              # Applied last and to every platform, cron included, so nothing he
+              # or the agent toggles brings back a way to run code.
+              hermes config set agent.disabled_toolsets \
+                '["terminal","file","code_execution","browser","computer_use","delegation","connections","skills","image_gen","kanban"]'
+              chown 10000:10000 /opt/data/config.yaml /opt/data/SOUL.md
+              mkdir -p /casa/backups
+              chown 10000:10000 /casa/backups
+          volumeMounts:
+            - name: data
+              mountPath: /opt/data
+              subPath: hermes
+            - name: data
+              mountPath: /casa
+              subPath: casa
+            - name: config
+              mountPath: /config
+        # Native sidecar: up before hermes starts and discovers its tools. It
+        # listens on loopback only and runs on the hermes image, which already
+        # has the mcp and aiohttp libraries.
+        - name: casa
+          image: nousresearch/hermes-agent:v0.23.2@sha256:d6746a084e9341baada483e3d6210444d3c1aeb7c130f0915150065fb2851459
+          restartPolicy: Always
+          command: ["/opt/hermes/.venv/bin/python3", "-u", "/app/ha_mcp.py"]
+          env:
+            - name: HA_URL
+              value: http://homeassistant.lamg.svc.cluster.local:8123
+            - name: BACKUP_DIR
+              value: /casa/backups
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+            - name: HA_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hermes-guz-ha
+                  key: HA_TOKEN
+          startupProbe:
+            exec:
+              command: ["/opt/hermes/.venv/bin/python3", "-c", "import socket; socket.create_connection(('127.0.0.1', 8765), 2)"]
+            periodSeconds: 3
+            failureThreshold: 40
+          securityContext:
+            runAsUser: 10000
+            runAsGroup: 10000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 100Mi
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - name: casa
+              mountPath: /app
+            - name: data
+              mountPath: /casa
+              subPath: casa
+            - name: tmp
+              mountPath: /tmp
+      containers:
+        - name: hermes
+          image: nousresearch/hermes-agent:v0.23.2@sha256:d6746a084e9341baada483e3d6210444d3c1aeb7c130f0915150065fb2851459
+          args: ["gateway", "run"]
+          env:
+            - name: TZ
+              value: Europe/Madrid
+            - name: OPENAI_BASE_URL
+              value: http://work-vm-00:8080/v1
+            - name: STRATA_API_KEY
+              value: none
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hermes-guz-env
+                  key: NINFER_API_KEY
+            # Optional until the bot exists; without them only the API runs.
+            - name: TELEGRAM_BOT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hermes-guz-env
+                  key: TELEGRAM_BOT_TOKEN
+                  optional: true
+            - name: TELEGRAM_ALLOWED_USERS
+              valueFrom:
+                secretKeyRef:
+                  name: hermes-guz-env
+                  key: TELEGRAM_ALLOWED_USERS
+                  optional: true
+            - name: API_SERVER_ENABLED
+              value: "true"
+            # Needed by the kubelet probes; the NetworkPolicy keeps others out.
+            - name: API_SERVER_HOST
+              value: "0.0.0.0"
+            - name: API_SERVER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hermes-guz-env
+                  key: API_SERVER_KEY
+          ports:
+            - name: gateway
+              containerPort: 8642
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8642
+            periodSeconds: 10
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8642
+            periodSeconds: 30
+            failureThreshold: 5
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8642
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              memory: 3Gi
+          volumeMounts:
+            - name: data
+              mountPath: /opt/data
+              subPath: hermes
+            - name: config
+              mountPath: /config
