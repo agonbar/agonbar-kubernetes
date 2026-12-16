@@ -327,13 +327,13 @@ data:
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
     <meta name="color-scheme" content="light dark">
-    <title>Ayudante</title>
+    <title>Ayudante de clase</title>
     <link rel="stylesheet" href="/app.css">
     <script src="/app.js" defer></script>
     </head>
     <body>
     <form id="entrada" hidden>
-      <h1>Ayudante</h1>
+      <h1>Ayudante de clase</h1>
       <label>Usuario<input name="usuario" autocomplete="username" autocapitalize="none" required></label>
       <label>Contraseña<input name="clave" type="password" autocomplete="current-password" required></label>
       <p id="fallo" role="alert"></p>
