@@ -57,6 +57,10 @@ spec:
               chown 10000:10000 /opt/data/config.yaml /opt/data/SOUL.md
               mkdir -p /casa/backups
               chown 10000:10000 /casa/backups
+              # kubelet creates subPath directories as 0777 and hermes refuses
+              # to open its control socket in one.
+              chown 10000:10000 /opt/data
+              chmod 755 /opt/data /casa
           volumeMounts:
             - name: data
               mountPath: /opt/data
