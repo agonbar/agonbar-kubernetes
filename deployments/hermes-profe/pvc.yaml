@@ -1,0 +1,13 @@
+# local-path for the same reason as hermes-data: SQLite in WAL mode.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: hermes-profe-data
+  namespace: hermes-profe
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 5Gi

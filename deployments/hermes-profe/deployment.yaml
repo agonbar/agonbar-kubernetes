@@ -1,0 +1,159 @@
+# A third, separate Hermes for a relative who is not technical, reached from its
+# own web page (web.yaml) and from Telegram. Built on deployments/hermes-guz,
+# where the shared choices are explained. No Home Assistant here, only web search
+# and the "taller" over the documents.
+#
+# This repository is public: who it is for and how to treat those documents is in
+# SOUL.private.md, in the volume, appended to SOUL.md on every boot.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hermes-profe
+  namespace: hermes-profe
+  labels:
+    app: hermes-profe
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: hermes-profe
+  template:
+    metadata:
+      labels:
+        app: hermes-profe
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        workload: agents
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: hermes-profe-data
+        - name: config
+          configMap:
+            name: hermes-profe-config
+      initContainers:
+        - name: seed-data
+          image: nousresearch/hermes-agent:v0.23.2@sha256:d6746a084e9341baada483e3d6210444d3c1aeb7c130f0915150065fb2851459
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              [ -f /opt/data/config.yaml ] || cp /config/config.yaml /opt/data/config.yaml
+              cp /config/SOUL.md /opt/data/SOUL.md
+              [ ! -f /opt/data/SOUL.private.md ] || { echo; cat /opt/data/SOUL.private.md; } >> /opt/data/SOUL.md
+              # Applied last and to every platform, cron included, so nothing she
+              # or the agent toggles brings back a way to run code.
+              hermes config set agent.disabled_toolsets \
+                '["terminal","file","code_execution","browser","computer_use","delegation","connections","skills","image_gen","kanban"]'
+              hermes config set model.default swift-1.5-heretic-v2-iq3_s-85g
+              hermes config set fallback_model \
+                '[{"provider":"custom","model":"qwen4-35b-a3b","base_url":"http://work-vm-00:8080/v1","key_env":"NINFER_API_KEY"}]'
+              hermes config set mcp_servers.taller.url http://hermes-profe-taller.hermes-profe.svc.cluster.local:8766/mcp
+              hermes config set mcp_servers.taller.timeout 600
+              # /new starts over without an extra question.
+              hermes config set approvals.destructive_slash_confirm false
+              hermes config set display.language es
+              # "Working, 6 min" notices, which are not translated.
+              hermes config set display.long_running_notifications false
+              chown 10000:10000 /opt/data/config.yaml /opt/data/SOUL.md
+              # kubelet creates subPath directories as 0777 and hermes refuses
+              # to open its control socket in one.
+              chown 10000:10000 /opt/data
+              chmod 755 /opt/data
+          volumeMounts:
+            - name: data
+              mountPath: /opt/data
+              subPath: hermes
+            - name: config
+              mountPath: /config
+      containers:
+        - name: hermes
+          image: nousresearch/hermes-agent:v0.23.2@sha256:d6746a084e9341baada483e3d6210444d3c1aeb7c130f0915150065fb2851459
+          args: ["gateway", "run"]
+          env:
+            - name: TZ
+              value: Europe/Madrid
+            # Strata first, the reverse of deployments/hermes: she talks to it
+            # live, and Qwen4 queues for minutes whenever work-vm-00 is in
+            # hybrid mode and forwards to itx-kyoma.
+            - name: OPENAI_BASE_URL
+              value: http://strata.strata.svc.cluster.local:8080/v1
+            - name: OPENAI_API_KEY
+              value: none
+            # Read by the fallback entry's key_env.
+            - name: NINFER_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hermes-profe-env
+                  key: NINFER_API_KEY
+            # Lets it attach documents from /documentos to a message.
+            - name: HERMES_MEDIA_ALLOW_DIRS
+              value: /documentos
+            - name: TELEGRAM_BOT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hermes-profe-env
+                  key: TELEGRAM_BOT_TOKEN
+                  optional: true
+            - name: TELEGRAM_ALLOWED_USERS
+              valueFrom:
+                secretKeyRef:
+                  name: hermes-profe-env
+                  key: TELEGRAM_ALLOWED_USERS
+                  optional: true
+            - name: TELEGRAM_HOME_CHANNEL
+              valueFrom:
+                secretKeyRef:
+                  name: hermes-profe-env
+                  key: TELEGRAM_HOME_CHANNEL
+                  optional: true
+            - name: API_SERVER_ENABLED
+              value: "true"
+            # For the kubelet probes and web.yaml; the NetworkPolicy keeps others out.
+            - name: API_SERVER_HOST
+              value: "0.0.0.0"
+            - name: API_SERVER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hermes-profe-env
+                  key: API_SERVER_KEY
+          ports:
+            - name: gateway
+              containerPort: 8642
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8642
+            periodSeconds: 10
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8642
+            periodSeconds: 30
+            failureThreshold: 5
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8642
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              memory: 3Gi
+          volumeMounts:
+            - name: data
+              mountPath: /opt/data
+              subPath: hermes
+            - name: data
+              mountPath: /documentos
+              subPath: documentos
+              readOnly: true
+            - name: config
+              mountPath: /config

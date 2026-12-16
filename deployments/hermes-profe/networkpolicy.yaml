@@ -1,0 +1,58 @@
+# Default deny. In: only her web page (Telegram is polling, the probes come from
+# the node). Out: DNS, the two models, whisper and public internet.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: hermes-profe
+  namespace: hermes-profe
+spec:
+  podSelector:
+    matchLabels:
+      app: hermes-profe
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: hermes-profe-web
+      ports:
+        - port: 8642
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: strata
+      ports:
+        - port: 8080
+    - to:
+        - podSelector:
+            matchLabels:
+              app: hermes-profe-taller
+      ports:
+        - port: 8766
+    # work-vm-00 over the tailnet: Qwen4 (8080) and the whisper bridge (7891).
+    - to:
+        - ipBlock:
+            cidr: 100.72.0.8/32
+      ports:
+        - port: 8080
+        - port: 7891
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 169.254.0.0/16

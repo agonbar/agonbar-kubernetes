@@ -110,7 +110,7 @@ Each namespace directory holds a `namespace.yaml`, the app manifests and a
 | `sure` | Personal finance app |
 | `tessera` | WebRTC app of mine: web frontend, relay and a TURN server |
 | `strata` | Local LLM inference on a GPU worker, with a priority gateway in front |
-| `hermes`, `hermes-guz`, `agent-zero` | AI agents that run on the local models |
+| `hermes`, `hermes-guz`, `hermes-profe`, `agent-zero` | AI agents that run on the local models |
 | `knowledge` | MCP server over my markdown notes, reachable only on the tailnet |
 | `netbird-exit`, `netbird-router` | NetBird routing peers: internet-only exits for guests, fenced by a NetworkPolicy |
 | `subspace` | Fallback WireGuard VPN |

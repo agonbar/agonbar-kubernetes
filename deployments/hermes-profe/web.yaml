@@ -1,0 +1,810 @@
+# Her web page: chat and documents, at profe.${BASE_DOMAIN}.
+#
+# Hermes' dashboard is not used: it shows keys and opens a terminal, so it cannot
+# face the internet. web.py holds the API key and offers only the chats started
+# here and the files in /documentos. One user, password in Vaultwarden personal
+# "agent-zero (lamg)". After changing a file or the secret: rollout restart.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hermes-profe-web
+  namespace: hermes-profe
+data:
+  web.py: |
+    """Her page: chat with hermes, and her documents. Nothing else.
+
+    Hermes' own dashboard is an admin panel (keys, config, a terminal), so it cannot
+    face the internet. This talks to its API server and exposes only what is below.
+    It holds the API key; the browser never sees it.
+    """
+    import asyncio
+    import hashlib
+    import hmac
+    import json
+    import os
+    import pathlib
+    import re
+    import time
+    from urllib.parse import quote
+
+    from aiohttp import ClientError, ClientSession, ClientTimeout, web
+
+    APP = pathlib.Path(__file__).parent
+    DOCS = pathlib.Path("/documentos")
+    UPLOADS = DOCS / "Subidos"
+    API = os.environ["HERMES_URL"]
+    AUTH = {"Authorization": "Bearer " + os.environ["API_SERVER_KEY"]}
+    USER, PASSWORD = os.environ["WEB_USER"], os.environ["WEB_PASSWORD"]
+    # The password is part of the key: changing it signs every browser out.
+    KEY = hashlib.sha256((os.environ["WEB_SECRET"] + PASSWORD).encode()).digest()
+    DAYS, MAX_UPLOAD = 30, 100 * 1024 * 1024
+    COOKIE = "__Host-sesion"
+    TOOLS = {"web_search": "Buscando en internet", "web_extract": "Leyendo una página", "vision_analyze": "Mirando cómo ha quedado"}
+    HEADERS = {
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; "
+                                   "form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+        "X-Content-Type-Options": "nosniff",
+        "X-Robots-Tag": "noindex, nofollow",
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": "no-store",
+        "Strict-Transport-Security": "max-age=31536000",
+    }
+    turns = {}  # session id -> the turn in progress, or how the last one failed
+
+
+    def sign(expiry):
+        return f"{expiry}.{hmac.new(KEY, str(expiry).encode(), hashlib.sha256).hexdigest()}"
+
+
+    def signed_in(request):
+        value = request.cookies.get(COOKIE, "")
+        expiry = value.partition(".")[0]
+        return expiry.isascii() and expiry.isdigit() and hmac.compare_digest(value.encode(), sign(expiry).encode()) and int(expiry) > time.time()
+
+
+    @web.middleware
+    async def guard(request, handler):
+        public = request.path in ("/", "/app.js", "/app.css", "/salud", "/api/entrar")
+        if not public and not signed_in(request):
+            raise web.HTTPUnauthorized()
+        # A custom header cannot be sent from another site without CORS, which is off.
+        if request.method != "GET" and request.headers.get("X-Pagina") != "1":
+            raise web.HTTPForbidden()
+        return await handler(request)
+
+
+    async def headers(request, response):
+        response.headers.update(HEADERS)
+
+
+    async def login(request):
+        body = await request.json()
+        ok = hmac.compare_digest(str(body.get("usuario", "")).strip().lower().encode(), USER.lower().encode())
+        ok &= hmac.compare_digest(str(body.get("clave", "")).encode(), PASSWORD.encode())
+        if not ok:
+            await asyncio.sleep(2)
+            raise web.HTTPUnauthorized()
+        response = web.json_response({})
+        response.set_cookie(COOKIE, sign(int(time.time()) + DAYS * 86400), max_age=DAYS * 86400, httponly=True, secure=True, samesite="Lax", path="/")
+        return response
+
+
+    async def logout(request):
+        response = web.json_response({})
+        response.set_cookie(COOKIE, "", max_age=0, httponly=True, secure=True, samesite="Lax", path="/")
+        return response
+
+
+    async def api(request, method, path, **kw):
+        async with request.app["http"].request(method, API + path, headers=AUTH, timeout=ClientTimeout(total=60), **kw) as r:
+            return r.status, await r.json(content_type=None)
+
+
+    async def own_chat(request):
+        """The chat in the URL, only if it was started here: Telegram's are not listed."""
+        sid = request.match_info["sid"]
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}", sid):
+            raise web.HTTPNotFound()
+        status, body = await api(request, "GET", f"/api/sessions/{sid}")
+        if status != 200 or body["session"].get("source") != "api_server":
+            raise web.HTTPNotFound()
+        return sid
+
+
+    async def chats(request):
+        _, body = await api(request, "GET", "/api/sessions", params={"source": "api_server", "limit": "100"})
+        return web.json_response([
+            {"id": s["id"], "titulo": s.get("title") or s.get("preview") or "Conversación", "fecha": s.get("last_active") or s.get("started_at")}
+            for s in body["data"] if s.get("message_count") or running(s["id"])])
+
+
+    def running(sid):
+        return bool(turns.get(sid) and not turns[sid]["fin"])
+
+
+    def text_of(content):
+        if isinstance(content, list):
+            return "\n".join(p.get("text", "") for p in content if isinstance(p, dict))
+        return content if isinstance(content, str) else ""
+
+
+    async def chat(request):
+        sid = await own_chat(request)
+        _, body = await api(request, "GET", f"/api/sessions/{sid}/messages", params={"include_compacted": "1"})
+        out = []
+        for m in body["data"]:
+            text, role = text_of(m.get("content")).strip(), m.get("role")
+            if role not in ("user", "assistant") or not text or text.startswith("[CONTEXT"):
+                continue
+            mine = role == "user"
+            # What it says between tools is replaced by its final answer.
+            if out and not mine and not out[-1]["yo"]:
+                out.pop()
+            out.append({"yo": mine, "texto": text})
+        turn = turns.get(sid)
+        state = None
+        if turn:
+            if not turn["fin"]:
+                last = max((i for i, m in enumerate(out) if m["yo"]), default=-1)
+                if last >= 0 and out[last]["texto"] == turn["pregunta"]:
+                    del out[last:]
+                out.append({"yo": True, "texto": turn["pregunta"]})
+            state = {"activo": not turn["fin"], "haciendo": turn["haciendo"], "texto": turn["texto"],
+                     "segundos": int(time.time() - turn["inicio"]), "error": turn["error"]}
+        return web.json_response({"mensajes": out, "turno": state})
+
+
+    async def send(request):
+        body = await request.json()
+        text = str(body.get("texto", "")).strip()[:100_000]
+        if not text:
+            raise web.HTTPBadRequest()
+        if request.match_info["sid"] == "nueva":
+            status, made = await api(request, "POST", "/api/sessions", json={})
+            if status != 201:
+                raise web.HTTPBadGateway()
+            sid = made["session"]["id"]
+            title = re.sub(r"\s+", " ", text)[:60]
+            status, _ = await api(request, "PATCH", f"/api/sessions/{sid}", json={"title": title})
+            if status != 200:  # titles are unique
+                await api(request, "PATCH", f"/api/sessions/{sid}", json={"title": title + time.strftime(" (%d/%m %H:%M:%S)")})
+        else:
+            sid = await own_chat(request)
+            if running(sid):
+                raise web.HTTPConflict()
+        turns[sid] = {"pregunta": text, "texto": "", "haciendo": "Pensando", "inicio": time.time(), "run": None, "fin": False, "error": False}
+        turns[sid]["task"] = asyncio.create_task(run(request.app, sid, turns[sid]))
+        return web.json_response({"id": sid})
+
+
+    async def run(app, sid, turn):
+        """Own the stream here: hermes stops working when its client goes away, and a phone does that all the time."""
+        try:
+            async with app["http"].post(f"{API}/api/sessions/{sid}/chat/stream", headers=AUTH, json={"message": turn["pregunta"]},
+                                        timeout=ClientTimeout(total=None, sock_read=300)) as r:
+                if r.status != 200:
+                    raise RuntimeError(f"hermes {r.status}")
+                buffer = b""
+                async for chunk in r.content.iter_any():
+                    *frames, buffer = (buffer + chunk).split(b"\n\n")
+                    for frame in frames:
+                        event, data = "", ""
+                        for line in frame.decode().split("\n"):
+                            if line.startswith("event: "):
+                                event = line[7:]
+                            elif line.startswith("data: "):
+                                data += line[6:]
+                        if event:
+                            handle(turn, event, json.loads(data or "{}"))
+        except (ClientError, asyncio.TimeoutError, RuntimeError) as e:
+            print("turn failed:", type(e).__name__, flush=True)
+            turn["error"] = True
+        finally:
+            turn["fin"] = True
+
+
+    def handle(turn, event, data):
+        turn["run"] = data.get("run_id") or turn["run"]
+        if event == "assistant.delta":
+            turn["texto"] += data["delta"]
+            turn["haciendo"] = "Escribiendo"
+        elif event == "tool.started":
+            name = data.get("tool_name") or ""
+            turn["texto"] = ""
+            turn["haciendo"] = TOOLS.get(name, "Trabajando en los documentos" if "taller" in name else "Trabajando")
+        elif event in ("tool.completed", "tool.failed"):
+            turn["haciendo"] = "Pensando"
+        elif event in ("error", "run.failed"):
+            turn["error"] = True
+
+
+    async def stop(request):
+        sid = await own_chat(request)
+        if running(sid) and turns[sid]["run"]:
+            await api(request, "POST", f"/v1/runs/{turns[sid]['run']}/stop")
+        return web.json_response({})
+
+
+    async def delete(request):
+        sid = await own_chat(request)
+        if running(sid):
+            raise web.HTTPConflict()
+        status, _ = await api(request, "DELETE", f"/api/sessions/{sid}")
+        turns.pop(sid, None)
+        return web.json_response({}, status=200 if status in (200, 204) else 502)
+
+
+    def visible(path):
+        """A real file of hers: inside the folder once links are followed, and not hidden."""
+        real = path.resolve()
+        return real.is_relative_to(DOCS) and real.is_file() and not any(p.startswith(".") for p in real.relative_to(DOCS).parts)
+
+
+    async def documents(request):
+        def walk():
+            found = [p for p in DOCS.rglob("*") if visible(p)]
+            return sorted(({"ruta": str(p.relative_to(DOCS)), "fecha": p.stat().st_mtime, "bytes": p.stat().st_size} for p in found),
+                          key=lambda f: -f["fecha"])
+        return web.json_response(await asyncio.to_thread(walk))
+
+
+    async def download(request):
+        path = DOCS / request.query.get("ruta", "").lstrip("/")
+        if "\0" in str(path) or not visible(path):
+            raise web.HTTPNotFound()
+        return web.FileResponse(path.resolve(), headers={
+            "Content-Type": "application/octet-stream", "Content-Disposition": "attachment; filename*=UTF-8''" + quote(path.name, safe="")})
+
+
+    async def upload(request):
+        part = await (await request.multipart()).next()
+        if part is None or not part.filename:
+            raise web.HTTPBadRequest()
+        name = re.sub(r'[\x00-\x1f/\\:*?"<>|]', "_", part.filename).strip(" .")[-150:] or "archivo"
+        UPLOADS.mkdir(exist_ok=True)
+        stem, suffix, n = pathlib.Path(name).stem, pathlib.Path(name).suffix, 1
+        while True:
+            target = UPLOADS / (name if n == 1 else f"{stem} ({n}){suffix}")
+            try:
+                out = target.open("xb")
+                break
+            except FileExistsError:
+                n += 1
+        size, ok = 0, False
+        try:
+            with out:
+                while chunk := await part.read_chunk(1 << 18):
+                    size += len(chunk)
+                    if size > MAX_UPLOAD:
+                        raise web.HTTPRequestEntityTooLarge(max_size=MAX_UPLOAD, actual_size=size)
+                    out.write(chunk)
+            ok = True
+        finally:
+            if not ok:
+                target.unlink(missing_ok=True)
+        return web.json_response({"ruta": str(target.relative_to(DOCS))})
+
+
+    def static(name, kind):
+        async def serve(request):
+            return web.Response(text=(APP / name).read_text(), content_type=kind)
+        return serve
+
+
+    async def health(request):
+        return web.Response(text="ok")
+
+
+    async def client(app):
+        async with ClientSession() as app["http"]:
+            yield
+
+
+    def main():
+        app = web.Application(middlewares=[guard])
+        app.on_response_prepare.append(headers)
+        app.cleanup_ctx.append(client)
+        app.add_routes([
+            web.get("/", static("index.html", "text/html")), web.get("/app.js", static("app.js", "text/javascript")),
+            web.get("/app.css", static("app.css", "text/css")), web.get("/salud", health),
+            web.post("/api/entrar", login), web.post("/api/salir", logout),
+            web.get("/api/chats", chats), web.get("/api/chats/{sid}", chat), web.post("/api/chats/{sid}", send),
+            web.delete("/api/chats/{sid}", delete), web.post("/api/chats/{sid}/parar", stop),
+            web.get("/api/documentos", documents), web.post("/api/documentos", upload), web.get("/archivo", download)])
+        web.run_app(app, port=8080, access_log=None)
+
+
+    if __name__ == "__main__":
+        main()
+  index.html: |
+    <!doctype html>
+    <html lang="es">
+    <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+    <meta name="color-scheme" content="light dark">
+    <title>Ayudante</title>
+    <link rel="stylesheet" href="/app.css">
+    <script src="/app.js" defer></script>
+    </head>
+    <body>
+    <form id="entrada" hidden>
+      <h1>Ayudante</h1>
+      <label>Usuario<input name="usuario" autocomplete="username" autocapitalize="none" required></label>
+      <label>Contraseña<input name="clave" type="password" autocomplete="current-password" required></label>
+      <p id="fallo" role="alert"></p>
+      <button class="fuerte">Entrar</button>
+    </form>
+    <div id="app" hidden>
+      <nav id="menu">
+        <button id="nueva" class="fuerte">Nueva conversación</button>
+        <button id="ver-documentos">Mis documentos</button>
+        <h2>Conversaciones</h2>
+        <ul id="lista"></ul>
+        <button id="salir">Salir</button>
+      </nav>
+      <div id="velo"></div>
+      <main>
+        <header><button id="abrir-menu" aria-label="Menú">☰</button><h1 id="titulo"></h1><button id="borrar" hidden>Borrar</button></header>
+        <section id="mensajes" aria-live="polite"></section>
+        <section id="documentos" hidden></section>
+        <form id="redactar">
+          <div id="adjuntos"></div>
+          <div class="fila">
+            <button type="button" id="adjuntar">Adjuntar</button>
+            <textarea id="texto" rows="1" placeholder="Escribe aquí" aria-label="Mensaje"></textarea>
+            <button id="enviar" class="fuerte">Enviar</button>
+            <button type="button" id="parar" hidden>Parar</button>
+          </div>
+          <input type="file" id="archivos" multiple hidden>
+        </form>
+      </main>
+    </div>
+    </body>
+    </html>
+  app.css: |
+    :root { --fondo: #f6f7f5; --papel: #fff; --tinta: #1e2a26; --suave: #5d6b65; --linea: #d9dfdb; --acento: #17694f; --mio: #dcefe6; }
+    @media (prefers-color-scheme: dark) {
+      :root { --fondo: #141a18; --papel: #1d2522; --tinta: #e6ece9; --suave: #9daaa4; --linea: #33403b; --acento: #2f8f6f; --mio: #21473a; }
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; font: 17px/1.5 system-ui, sans-serif; color: var(--tinta); background: var(--fondo); }
+    button, input, textarea { font: inherit; color: inherit; }
+    button { min-height: 44px; padding: 8px 14px; border: 1px solid var(--linea); border-radius: 10px; background: var(--papel); cursor: pointer; }
+    button:hover { border-color: var(--acento); }
+    button.fuerte { background: var(--acento); border-color: var(--acento); color: #fff; }
+    button:disabled { opacity: .5; cursor: default; }
+    :focus-visible { outline: 3px solid var(--acento); outline-offset: 2px; }
+    #entrada { max-width: 340px; margin: 14vh auto 0; padding: 24px; display: grid; gap: 14px; }
+    #entrada label { display: grid; gap: 4px; }
+    #entrada input { min-height: 46px; padding: 8px 12px; border: 1px solid var(--linea); border-radius: 10px; background: var(--papel); }
+    #fallo { margin: 0; color: #c0392b; }
+    #app { display: flex; height: 100dvh; }
+    #menu { width: 280px; flex: none; display: flex; flex-direction: column; gap: 8px; padding: 14px; border-right: 1px solid var(--linea); background: var(--papel); }
+    #menu h2 { margin: 12px 0 0; font-size: 15px; color: var(--suave); font-weight: 600; }
+    #lista { flex: 1; overflow: auto; list-style: none; margin: 0; padding: 0; }
+    #lista button { width: 100%; border: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #lista button[aria-current] { background: var(--mio); }
+    main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    header { display: flex; align-items: center; gap: 10px; padding: 8px 16px; min-height: 60px; border-bottom: 1px solid var(--linea); }
+    header h1 { flex: 1; margin: 0; font-size: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #abrir-menu { display: none; }
+    #mensajes, #documentos { flex: 1; overflow: auto; padding: 20px max(16px, calc((100% - 780px) / 2)); }
+    .mensaje { margin: 0 0 18px; overflow-wrap: anywhere; }
+    .mio { width: fit-content; max-width: 85%; margin-left: auto; padding: 10px 14px; border-radius: 14px; background: var(--mio); white-space: pre-wrap; }
+    .mensaje > :first-child { margin-top: 0; }
+    .mensaje > :last-child { margin-bottom: 0; }
+    .tabla { overflow-x: auto; }
+    table { border-collapse: collapse; }
+    th, td { padding: 6px 10px; border: 1px solid var(--linea); text-align: left; vertical-align: top; }
+    pre { overflow-x: auto; padding: 12px; border-radius: 10px; background: var(--papel); border: 1px solid var(--linea); }
+    a { color: var(--acento); }
+    .archivo { display: inline-flex; align-items: center; min-height: 44px; margin: 4px 8px 4px 0; padding: 6px 14px; border: 1px solid var(--acento); border-radius: 10px; background: var(--papel); color: var(--tinta); text-decoration: none; }
+    .estado, .vacio { color: var(--suave); }
+    .aviso { color: #c0392b; }
+    .documento { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--linea); overflow-wrap: anywhere; }
+    .documento small { display: block; color: var(--suave); }
+    #redactar { padding: 10px max(16px, calc((100% - 780px) / 2)) calc(14px + env(safe-area-inset-bottom)); }
+    #redactar.encima { outline: 3px dashed var(--acento); outline-offset: -6px; }
+    .fila { display: flex; gap: 8px; align-items: flex-end; }
+    #texto { flex: 1; min-width: 0; min-height: 44px; max-height: 40vh; padding: 9px 12px; resize: none; border: 1px solid var(--linea); border-radius: 10px; background: var(--papel); }
+    #velo { display: none; }
+    @media (max-width: 760px) {
+      #abrir-menu { display: block; }
+      #menu { position: fixed; inset: 0 auto 0 0; z-index: 2; transform: translateX(-100%); visibility: hidden; transition: transform .2s, visibility .2s; }
+      .menu-abierto #menu { transform: none; visibility: visible; }
+      .menu-abierto #velo { display: block; position: fixed; inset: 0; z-index: 1; background: #0007; }
+      .fila { flex-wrap: wrap; }
+      #texto { flex-basis: 100%; order: -1; }
+      #enviar, #parar { margin-left: auto; }
+    }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+  app.js: |
+    "use strict";
+    const $ = (id) => document.getElementById(id);
+    const DOCS = "/documentos/";
+    const ATTACHED = "Te adjunto:";
+    let current = null, timer = null, attached = [], shown = "", titles = {};
+
+    async function call(path, options = {}) {
+      const r = await fetch(path, { ...options, headers: { "X-Pagina": "1", ...options.headers } });
+      if (r.status === 401 && path !== "/api/entrar") showLogin();
+      if (!r.ok) throw Object.assign(new Error(r.status), { status: r.status });
+      return r.json();
+    }
+    const post = (path, body) => call(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+
+    function el(tag, props = {}, ...children) {
+      const node = Object.assign(document.createElement(tag), props);
+      node.append(...children);
+      return node;
+    }
+    function fileLink(path) {
+      path = path.startsWith(DOCS) ? path.slice(DOCS.length) : path;
+      return el("a", { className: "archivo", href: "/archivo?ruta=" + encodeURIComponent(path), download: "" }, "Bajar " + path.split("/").pop());
+    }
+
+    // Markdown to DOM nodes. Text only ever goes in as text, never as HTML.
+    function inline(text) {
+      const out = document.createDocumentFragment();
+      const re = /\*\*(.+?)\*\*|`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>)]+[^\s<>).,;:])|(?<![\w*])\*([^\s*][^*]*?)\*(?![\w*])/g;
+      let at = 0;
+      for (const m of text.matchAll(re)) {
+        out.append(text.slice(at, m.index));
+        at = m.index + m[0].length;
+        if (m[1]) out.append(el("strong", {}, inline(m[1])));
+        else if (m[2]) out.append(el("code", {}, m[2]));
+        else if (m[3] || m[5]) out.append(el("a", { href: m[4] || m[5], target: "_blank", rel: "noopener noreferrer" }, m[3] || m[5]));
+        else out.append(el("em", {}, m[6]));
+      }
+      out.append(text.slice(at));
+      return out;
+    }
+    const cells = (line) => line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+    function markdown(text) {
+      const out = document.createDocumentFragment(), lines = text.split("\n");
+      let i = 0, m;
+      while (i < lines.length) {
+        const line = lines[i];
+        if (!line.trim()) { i++; continue; }
+        if ((m = line.match(/^[\s>*`-]*MEDIA:\s*`?(\/documentos\/.+?)[`*\s]*$/))) { out.append(fileLink(m[1])); i++; continue; }
+        if (/^\s*```/.test(line)) {
+          const code = [];
+          for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) code.push(lines[i]);
+          i++;
+          out.append(el("pre", {}, code.join("\n")));
+          continue;
+        }
+        if ((m = line.match(/^(#{1,6})\s+(.*)/))) { out.append(el("h" + Math.min(m[1].length + 2, 6), {}, inline(m[2]))); i++; continue; }
+        if (/^\s*(-{3,}|\*{3,})\s*$/.test(line)) { out.append(el("hr")); i++; continue; }
+        if (line.includes("|") && /^\s*\|?[\s:|-]*-[\s:|-]*$/.test(lines[i + 1] || "") && lines[i + 1].includes("|")) {
+          const table = el("table", {}, el("tr", {}, ...cells(line).map((c) => el("th", {}, inline(c)))));
+          for (i += 2; i < lines.length && lines[i].includes("|"); i++) table.append(el("tr", {}, ...cells(lines[i]).map((c) => el("td", {}, inline(c)))));
+          out.append(el("div", { className: "tabla" }, table));
+          continue;
+        }
+        if ((m = line.match(/^\s*([-*•]|\d+[.)])\s+/))) {
+          const ordered = /\d/.test(m[1]), list = el(ordered ? "ol" : "ul");
+          if (ordered) list.start = parseInt(m[1], 10);
+          const item = ordered ? /^\s*\d+[.)]\s+(.*)/ : /^\s*[-*•]\s+(.*)/;
+          for (; i < lines.length && (m = lines[i].match(item)) && !lines[i].includes("MEDIA:/"); i++) list.append(el("li", {}, inline(m[1])));
+          if (list.children.length) { out.append(list); continue; }
+        }
+        const p = el("p");
+        do { if (p.childNodes.length) p.append(el("br")); p.append(inline(lines[i++])); }
+        while (i < lines.length && lines[i].trim() && !/^\s*(#{1,6}\s|[-*•]\s|\d+[.)]\s|```|\|)|MEDIA:/.test(lines[i]));
+        out.append(p);
+      }
+      return out;
+    }
+    function bubble(message) {
+      const node = el("div", { className: "mensaje" + (message.yo ? " mio" : "") });
+      if (!message.yo) { node.append(markdown(message.texto)); return node; }
+      const [text, files] = message.texto.split(ATTACHED + "\n");
+      node.append(text.trim());
+      if (files) node.append(el("div", {}, ...files.trim().split("\n").map(fileLink)));
+      return node;
+    }
+
+    function show(view) {
+      $("mensajes").hidden = $("redactar").hidden = view !== "chat";
+      $("documentos").hidden = view !== "docs";
+      $("borrar").hidden = view !== "chat" || !current;
+      document.body.classList.remove("menu-abierto");
+    }
+    function showLogin() {
+      clearTimeout(timer);
+      $("app").hidden = true;
+      $("entrada").hidden = false;
+    }
+    async function refreshList() {
+      const list = await call("/api/chats");
+      titles = Object.fromEntries(list.map((c) => [c.id, c.titulo]));
+      $("lista").replaceChildren(...list.map((c) => {
+        const b = el("button", { type: "button", title: c.titulo, onclick: () => open(c.id) }, c.titulo);
+        if (c.id === current) b.setAttribute("aria-current", "true");
+        return el("li", {}, b);
+      }));
+      if (current) $("titulo").textContent = titles[current] || "Conversación";
+    }
+    function working(active) {
+      $("parar").hidden = !active;
+      $("enviar").hidden = active;
+    }
+    async function open(id) {
+      clearTimeout(timer);
+      current = id;
+      shown = "";
+      show("chat");
+      if (!id) {
+        $("titulo").textContent = "Nueva conversación";
+        $("mensajes").replaceChildren(el("p", { className: "vacio" },
+          "Cuéntame qué necesitas: una ficha, una carta, un informe. Puedes adjuntar tus documentos."));
+        working(false);
+      } else await load(id);
+      await refreshList();
+      if (matchMedia("(hover: hover)").matches) $("texto").focus();
+    }
+    async function load(id) {
+      clearTimeout(timer);
+      let wait = 1500;
+      try {
+        const data = await call("/api/chats/" + id);
+        if (id !== current) return;
+        draw(data);
+        if (!data.turno || !data.turno.activo) return;
+      } catch (e) {
+        if (e.status === 401 || e.status === 404) return;
+        wait = 4000;
+      }
+      timer = setTimeout(() => load(id), wait);
+    }
+    function draw({ mensajes, turno }) {
+      const active = !!(turno && turno.activo);
+      working(active);
+      const state = JSON.stringify([mensajes, turno]);
+      if (state === shown) return;
+      const box = $("mensajes"), bottom = !shown || box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+      shown = state;
+      const nodes = mensajes.map(bubble);
+      if (active) {
+        if (turno.texto) nodes.push(bubble({ texto: turno.texto }));
+        const t = turno.segundos, time = t < 60 ? t + " s" : Math.floor(t / 60) + " min " + (t % 60) + " s";
+        nodes.push(el("p", { className: "estado" }, turno.haciendo + "... " + time));
+      } else if (turno && turno.error) {
+        nodes.push(el("p", { className: "aviso" }, "Se ha cortado antes de terminar. Escríbele \"sigue\" y lo retoma."));
+      }
+      box.replaceChildren(...nodes);
+      if (bottom) box.scrollTop = box.scrollHeight;
+    }
+
+    function drawAttached() {
+      $("adjuntos").replaceChildren(...attached.map((a) => el("button", {
+        type: "button", className: "archivo", title: "Quitar",
+        onclick: () => { attached = attached.filter((x) => x !== a); drawAttached(); },
+      }, a.path ? a.name + " ✕" : a.failed ? "No se ha podido subir " + a.name + " ✕" : "Subiendo " + a.name + "...")));
+      $("enviar").disabled = attached.some((a) => !a.path && !a.failed);
+    }
+    async function uploadAll(files) {
+      for (const f of files) {
+        const a = { name: f.name };
+        attached.push(a);
+        drawAttached();
+        const form = new FormData();
+        form.append("archivo", f, f.name);
+        call("/api/documentos", { method: "POST", body: form }).then((r) => { a.path = r.ruta; }, () => { a.failed = true; }).then(drawAttached);
+      }
+    }
+    async function submit() {
+      const files = attached.filter((a) => a.path);
+      let text = $("texto").value.trim();
+      if ((!text && !files.length) || $("enviar").disabled || $("enviar").hidden) return;
+      if (files.length) text += "\n\n" + ATTACHED + "\n" + files.map((a) => DOCS + a.path).join("\n");
+      $("enviar").disabled = true;
+      try {
+        const { id } = await post("/api/chats/" + (current || "nueva"), { texto: text.trim() });
+        $("texto").value = "";
+        attached = [];
+        grow();
+        await open(id);
+      } catch (e) {
+        $("mensajes").append(el("p", { className: "aviso" }, "No se ha podido enviar. Prueba otra vez en un momento."));
+        $("mensajes").scrollTop = $("mensajes").scrollHeight;
+      }
+      drawAttached();
+    }
+    function grow() {
+      $("texto").style.height = "auto";
+      $("texto").style.height = $("texto").scrollHeight + 2 + "px";
+    }
+    async function showDocuments() {
+      clearTimeout(timer);
+      current = null;
+      show("docs");
+      $("titulo").textContent = "Mis documentos";
+      const files = await call("/api/documentos");
+      $("documentos").replaceChildren(...(files.length ? files.map((f) => {
+        const parts = f.ruta.split("/"), name = parts.pop();
+        const size = f.bytes < 1e6 ? Math.ceil(f.bytes / 1e3) + " KB" : (f.bytes / 1e6).toFixed(1).replace(".", ",") + " MB";
+        const date = new Date(f.fecha * 1000).toLocaleString("es-ES", { dateStyle: "medium", timeStyle: "short" });
+        const link = fileLink(f.ruta);
+        link.textContent = "Bajar";
+        link.setAttribute("aria-label", "Bajar " + name);
+        return el("div", { className: "documento" }, el("div", {}, name, el("small", {}, [...parts, date, size].join(" · "))), link);
+      }) : [el("p", { className: "vacio" }, "Todavía no hay documentos.")]));
+      refreshList();
+    }
+
+    $("entrada").onsubmit = async (e) => {
+      e.preventDefault();
+      $("fallo").textContent = "";
+      const f = new FormData(e.target);
+      try {
+        await post("/api/entrar", { usuario: f.get("usuario"), clave: f.get("clave") });
+        start();
+      } catch (err) {
+        $("fallo").textContent = err.status === 401 ? "El usuario o la contraseña no están bien." : "No hay conexión. Prueba otra vez.";
+      }
+    };
+    $("redactar").onsubmit = (e) => { e.preventDefault(); submit(); };
+    $("texto").oninput = grow;
+    $("texto").onkeydown = (e) => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing && matchMedia("(hover: hover)").matches) { e.preventDefault(); submit(); }
+    };
+    $("texto").onpaste = (e) => { if (e.clipboardData.files.length) { e.preventDefault(); uploadAll(e.clipboardData.files); } };
+    $("adjuntar").onclick = () => $("archivos").click();
+    $("archivos").onchange = (e) => { uploadAll([...e.target.files]); e.target.value = ""; };
+    document.ondragover = (e) => { e.preventDefault(); $("redactar").classList.add("encima"); };
+    document.ondragleave = () => $("redactar").classList.remove("encima");
+    document.ondrop = (e) => { e.preventDefault(); $("redactar").classList.remove("encima"); if (!$("redactar").hidden) uploadAll([...e.dataTransfer.files]); };
+    $("nueva").onclick = () => open(null);
+    $("ver-documentos").onclick = showDocuments;
+    $("parar").onclick = () => post("/api/chats/" + current + "/parar").catch(() => {});
+    $("borrar").onclick = async () => {
+      if (!confirm("¿Borrar esta conversación? Los documentos no se borran.")) return;
+      await call("/api/chats/" + current, { method: "DELETE" }).then(() => open(null), () => alert("No se ha podido borrar. Espera a que termine de contestar."));
+    };
+    $("salir").onclick = async () => { await post("/api/salir"); location.reload(); };
+    $("abrir-menu").onclick = () => document.body.classList.add("menu-abierto");
+    $("velo").onclick = () => document.body.classList.remove("menu-abierto");
+    document.addEventListener("visibilitychange", () => { if (!document.hidden && current) load(current); });
+
+    async function start() {
+      try { await call("/api/chats"); } catch (e) { if (e.status !== 401) setTimeout(start, 3000); return; }
+      $("entrada").hidden = true;
+      $("app").hidden = false;
+      open(null);
+    }
+    start();
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hermes-profe-web
+  namespace: hermes-profe
+  labels:
+    app: hermes-profe-web
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: hermes-profe-web
+  template:
+    metadata:
+      labels:
+        app: hermes-profe-web
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        workload: agents
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: hermes-profe-data
+        - name: app
+          configMap:
+            name: hermes-profe-web
+      containers:
+        # The hermes image because it has aiohttp and is already on the node.
+        - name: web
+          image: nousresearch/hermes-agent:v0.23.2@sha256:d6746a084e9341baada483e3d6210444d3c1aeb7c130f0915150065fb2851459
+          command: ["/opt/hermes/.venv/bin/python3", "-u", "/app/web.py"]
+          env:
+            - {name: TZ, value: Europe/Madrid}
+            - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+            - {name: HERMES_URL, value: "http://hermes-profe.hermes-profe.svc.cluster.local:8642"}
+            - name: API_SERVER_KEY
+              valueFrom:
+                secretKeyRef: {name: hermes-profe-env, key: API_SERVER_KEY}
+          envFrom:
+            - secretRef:
+                name: hermes-profe-web
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /salud, port: 8080}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /salud, port: 8080}
+            periodSeconds: 30
+          securityContext:
+            runAsUser: 10000
+            runAsGroup: 10000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - {name: app, mountPath: /app}
+            - {name: data, mountPath: /documentos, subPath: documentos}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hermes-profe-web
+  namespace: hermes-profe
+spec:
+  selector:
+    app: hermes-profe-web
+  ports:
+    - {name: http, port: 80, targetPort: 8080}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hermes-profe
+  namespace: hermes-profe
+spec:
+  selector:
+    app: hermes-profe
+  ports:
+    - {name: gateway, port: 8642, targetPort: 8642}
+---
+# In: Traefik. Out: DNS and hermes, not the internet.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: hermes-profe-web
+  namespace: hermes-profe
+spec:
+  podSelector:
+    matchLabels:
+      app: hermes-profe-web
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - port: 8080
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: hermes-profe
+      ports:
+        - port: 8642
