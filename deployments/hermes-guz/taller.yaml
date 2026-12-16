@@ -87,6 +87,11 @@ data:
 
     if __name__ == "__main__":
         mcp.run("streamable-http")
+  # First in PATH. The default profile directory fails to initialise here.
+  soffice: |
+    #!/bin/sh
+    export GSETTINGS_BACKEND=memory
+    exec /usr/bin/soffice -env:UserInstallation=file:///tmp/libreoffice "$@"
   html-a-pdf: |
     #!/bin/sh
     # Print an HTML file to PDF with headless Chromium.
