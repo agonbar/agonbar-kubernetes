@@ -42,10 +42,14 @@ spec:
           image: ghcr.io/iamwavecut/ninfer-all@sha256:efd0c080a4e006b57f7dc99594591fbeed14ce900d1c01af2079ec8895062f8f
           args:
             - serve
-            - --models-preset=/presets/models.ini
-            - --models-max=1
-            - --host=0.0.0.0
-            - --port=8081
+            - --models-preset
+            - /presets/models.ini
+            - --models-max
+            - "1"
+            - --host
+            - 0.0.0.0
+            - --port
+            - "8081"
           ports:
             - name: engine
               containerPort: 8081
