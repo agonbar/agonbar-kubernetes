@@ -182,6 +182,8 @@ spec:
         # Bump to roll the pod when the ConfigMap changes.
         sai-exporter/config-rev: "1"
     spec:
+      # The Service named mqtt would inject MQTT_PORT=tcp://..., clashing with ours.
+      enableServiceLinks: false
       containers:
         - name: sai-exporter
           image: python:3.13-alpine
