@@ -45,9 +45,12 @@ data:
             # for the same block is at most one poll interval old.
             f = struct.pack('>BBHH', 1, 3, addr, n)
             f += crc(f)
+            # The UPS also sends its own HID status reports (more of them when the
+            # load changes), so read everything for a second after each request.
             for _ in range(8):
                 os.write(self.fd, bytes([0x90]) + f + bytes(63 - len(f)))
-                if select.select([self.fd], [], [], 1)[0]:
+                end = time.time() + 1
+                while select.select([self.fd], [], [], max(0, end - time.time()))[0]:
                     d = os.read(self.fd, 64)
                     if d[:4] == bytes([0x89, 1, 3, 2 * n]):
                         return struct.unpack('>%dH' % n, d[4:4 + 2 * n])
@@ -180,7 +183,7 @@ spec:
         app: sai-exporter
       annotations:
         # Bump to roll the pod when the ConfigMap changes.
-        sai-exporter/config-rev: "1"
+        sai-exporter/config-rev: "2"
     spec:
       # The Service named mqtt would inject MQTT_PORT=tcp://..., clashing with ours.
       enableServiceLinks: false
