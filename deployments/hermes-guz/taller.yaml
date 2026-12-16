@@ -1,0 +1,221 @@
+# The workshop: a shell over one folder of documents (/cuentas), so he can keep
+# accounts and make reports from the chat. It took over from his Agent Zero.
+#
+# A pod of its own and not a sidecar: see the docstring. No network at all, no
+# secrets, no ServiceAccount token. What the folder holds is private and lives
+# only in the volume, its instructions (/cuentas/LEEME.md) included.
+#
+# The image is Agent Zero's because it has LibreOffice, poppler and a Python
+# with the mcp library. Chromium comes from the hermes image. Both are already
+# on the node.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hermes-guz-taller
+  namespace: hermes-guz
+data:
+  taller.py: |
+    """MCP server with a shell over one folder of documents.
+
+    It runs in its own pod on purpose: next to hermes it could reach the casa
+    server on loopback and answer its confirmation questions. Here there is no
+    network, no secret and nothing but /cuentas.
+    """
+    import os
+    import pathlib
+    import signal
+    import subprocess
+
+    from mcp.server.fastmcp import FastMCP
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    DIR = "/cuentas"
+    GIT = ["git", "--git-dir=/copias/cuentas.git", f"--work-tree={DIR}", "-c", "user.name=taller", "-c", "user.email=taller@localhost"]
+    MAX = 15000
+
+    # The pod name is not localhost; the NetworkPolicy decides who gets here.
+    mcp = FastMCP("taller", host="0.0.0.0", port=8766,
+                  transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False))
+
+
+    def git(*a):
+        return subprocess.run([*GIT, *a], cwd=DIR, capture_output=True, text=True, timeout=120)
+
+
+    def snapshot(msg):
+        if not pathlib.Path("/copias/cuentas.git/HEAD").exists():
+            git("init", "-q")
+        git("add", "-A")
+        git("commit", "-qm", msg[:200])
+
+
+    @mcp.tool()
+    def ejecutar(comando: str, segundos: int = 120) -> str:
+        """Ejecuta una orden de bash en /cuentas, la carpeta de documentos. Hay pdftotext, pdftoppm, soffice, python
+        con openpyxl, pypdf y docx (usa "python", no "python3"), y html-a-pdf ENTRADA.html SALIDA.pdf. Sin internet.
+        Los archivos que manda la persona por el chat se leen en su misma ruta, /opt/data/cache/documents/...
+        Antes de cada orden se guarda una copia de todo, que se recupera con versiones y recuperar."""
+        snapshot("antes de: " + comando)
+        p = subprocess.Popen(["bash", "-c", comando], cwd=DIR, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True, errors="replace", start_new_session=True)
+        try:
+            out, _ = p.communicate(timeout=min(max(segundos, 5), 540))
+            end = f"[salida {p.returncode}]"
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            out, _ = p.communicate()
+            end = "[cortado por tiempo]"
+        if len(out) > MAX:
+            out = out[:MAX // 2] + f"\n[... faltan {len(out) - MAX} caracteres ...]\n" + out[-MAX // 2:]
+        return out + "\n" + end
+
+
+    @mcp.tool()
+    def versiones(archivo: str = "") -> str:
+        """Copias guardadas, de la más nueva a la más vieja. Con archivo, solo aquellas en que cambió."""
+        snapshot("consulta de versiones")
+        return git("log", "-40", "--date=format:%Y-%m-%d %H:%M", "--format=%h %ad %s", "--", *([archivo] if archivo else [])).stdout or "No hay copias."
+
+
+    @mcp.tool()
+    def recuperar(archivo: str, version: str) -> str:
+        """Devuelve un archivo a como estaba en una versión (el código que da versiones). Lo de ahora queda guardado."""
+        snapshot("antes de recuperar " + archivo)
+        r = git("checkout", version, "--", archivo)
+        return "Recuperado." if r.returncode == 0 else r.stderr
+
+
+    if __name__ == "__main__":
+        mcp.run("streamable-http")
+  html-a-pdf: |
+    #!/bin/sh
+    # Print an HTML file to PDF with headless Chromium.
+    set -eu
+    [ $# -eq 2 ] || { echo "uso: html-a-pdf entrada.html salida.pdf" >&2; exit 2; }
+    in=$(realpath "$1"); out=$(realpath -m "$2")
+    rm -f "$out"
+    /chromium/chrome --headless --no-sandbox --disable-gpu --hide-scrollbars \
+      --user-data-dir=/tmp/chromium --no-pdf-header-footer --virtual-time-budget=5000 \
+      --print-to-pdf="$out" "file://$in" 2>/tmp/chromium.log || true
+    [ -s "$out" ] || { tail -5 /tmp/chromium.log >&2; exit 1; }
+    pdfinfo "$out" | grep -E '^(Pages|Page size):'
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hermes-guz-taller
+  namespace: hermes-guz
+  labels:
+    app: hermes-guz-taller
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: hermes-guz-taller
+  template:
+    metadata:
+      labels:
+        app: hermes-guz-taller
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        workload: agents
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: hermes-guz-data
+        - name: app
+          configMap:
+            name: hermes-guz-taller
+            defaultMode: 0755
+        - name: chromium
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+      initContainers:
+        - name: dirs
+          image: nousresearch/hermes-agent:v0.23.2@sha256:d6746a084e9341baada483e3d6210444d3c1aeb7c130f0915150065fb2851459
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              for d in /cuentas /copias /docs; do chown 10000:10000 "$d"; chmod 700 "$d"; done
+              cp -a /opt/hermes/tools/chromium-*/chrome-linux64/. /chromium/
+          volumeMounts:
+            - {name: data, mountPath: /cuentas, subPath: cuentas}
+            - {name: data, mountPath: /copias, subPath: cuentas-copias}
+            - {name: data, mountPath: /docs, subPath: hermes/cache/documents}
+            - {name: chromium, mountPath: /chromium}
+      containers:
+        - name: taller
+          image: agent0ai/agent-zero:v2.16@sha256:0490714bf25bf481ea50d59ead21acec04344cee410a86b4e159908cb92ed8a2
+          command: ["/opt/venv-a0/bin/python", "-u", "/app/taller.py"]
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: TZ, value: Europe/Madrid}
+            - {name: LANG, value: C.UTF-8}
+            - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+            - {name: PATH, value: "/app:/opt/venv-a0/bin:/usr/local/bin:/usr/bin:/bin"}
+          ports:
+            - {name: mcp, containerPort: 8766}
+          startupProbe:
+            tcpSocket: {port: 8766}
+            periodSeconds: 3
+            failureThreshold: 60
+          livenessProbe:
+            tcpSocket: {port: 8766}
+            periodSeconds: 30
+          securityContext:
+            runAsUser: 10000
+            runAsGroup: 10000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 100Mi
+            limits:
+              cpu: "4"
+              memory: 3Gi
+          volumeMounts:
+            - {name: app, mountPath: /app}
+            - {name: data, mountPath: /cuentas, subPath: cuentas}
+            - {name: data, mountPath: /copias, subPath: cuentas-copias}
+            - {name: data, mountPath: /opt/data/cache/documents, subPath: hermes/cache/documents, readOnly: true}
+            - {name: chromium, mountPath: /chromium, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hermes-guz-taller
+  namespace: hermes-guz
+spec:
+  selector:
+    app: hermes-guz-taller
+  ports:
+    - {name: mcp, port: 8766, targetPort: 8766}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: hermes-guz-taller
+  namespace: hermes-guz
+spec:
+  podSelector:
+    matchLabels:
+      app: hermes-guz-taller
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: hermes-guz
+      ports:
+        - port: 8766
+  egress: []

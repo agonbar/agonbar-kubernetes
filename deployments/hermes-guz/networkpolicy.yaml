@@ -6,7 +6,9 @@ metadata:
   name: hermes-guz
   namespace: hermes-guz
 spec:
-  podSelector: {}
+  podSelector:
+    matchLabels:
+      app: hermes-guz
   policyTypes: [Ingress, Egress]
   egress:
     - to:
@@ -34,6 +36,12 @@ spec:
               kubernetes.io/metadata.name: strata
       ports:
         - port: 8080
+    - to:
+        - podSelector:
+            matchLabels:
+              app: hermes-guz-taller
+      ports:
+        - port: 8766
     # work-vm-00 over the tailnet: Qwen4 (8080) and the whisper bridge (7891).
     - to:
         - ipBlock:

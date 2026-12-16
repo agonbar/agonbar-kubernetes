@@ -4,8 +4,9 @@
 #
 # It is much narrower than deployments/hermes on purpose: no ServiceAccount
 # token, no terminal, no file or code tools, no knowledge vault. All it has is
-# web search and the "casa" MCP server, a sidecar that is the only holder of
-# the Home Assistant token and that asks him before anything delicate.
+# web search, the "casa" MCP server, a sidecar that is the only holder of the
+# Home Assistant token and that asks him before anything delicate, and the
+# "taller" one (taller.yaml), a shell over his documents in a pod without network.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -57,6 +58,8 @@ spec:
               hermes config set model.default swift-1.5-heretic-v2-iq3_s-85g
               hermes config set fallback_model \
                 '[{"provider":"custom","model":"qwen4-35b-a3b","base_url":"http://work-vm-00:8080/v1","key_env":"NINFER_API_KEY"}]'
+              hermes config set mcp_servers.taller.url http://hermes-guz-taller.hermes-guz.svc.cluster.local:8766/mcp
+              hermes config set mcp_servers.taller.timeout 600
               hermes config set display.language es
               # "Working, 6 min" notices, which are not translated.
               hermes config set display.long_running_notifications false
@@ -141,7 +144,9 @@ spec:
                 secretKeyRef:
                   name: hermes-guz-env
                   key: NINFER_API_KEY
-            # Optional until the bot exists; without them only the API runs.
+            # Lets it attach documents from /cuentas to a message.
+            - name: HERMES_MEDIA_ALLOW_DIRS
+              value: /cuentas
             - name: TELEGRAM_BOT_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -200,5 +205,9 @@ spec:
             - name: data
               mountPath: /opt/data
               subPath: hermes
+            - name: data
+              mountPath: /cuentas
+              subPath: cuentas
+              readOnly: true
             - name: config
               mountPath: /config
