@@ -1,0 +1,209 @@
+# APC Smart-UPS 500 of the aya rack, USB to rpi-01. The UPS only reports battery
+# and status over plain HID (all NUT 2.8.0 sees); load, voltages and its energy
+# counter come over Modbus tunnelled in HID reports, which this exporter reads
+# from /dev/hidraw and publishes to EMQX with Home Assistant discovery (device
+# "SAI"). No dependencies beyond the python image.
+#
+# Pinned to rpi-01 because the UPS is plugged in there. Privileged because the
+# container needs the host's hidraw device node; there is no network exposure.
+# Real power reads 0 on this model, so it publishes apparent power (VA) from the
+# load percentage and the 400 VA rating.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sai-exporter
+  namespace: aya
+data:
+  sai_exporter.py: |
+    # APC Smart-UPS (FW 16.x) over USB: Modbus tunnelled in HID reports 0x90 (out)
+    # and 0x89 (in), register map APC 990-9840. Publishes to MQTT with Home
+    # Assistant discovery. No dependencies. Exits on any error; the pod restarts it.
+    # Without MQTT_HOST it prints one reading and exits (for testing on the host).
+    import glob, json, os, select, socket, struct, sys, time
+
+    def find_hidraw():
+        for u in glob.glob('/sys/class/hidraw/hidraw*/device/uevent'):
+            if 'HID_ID=0003:0000051D' in open(u).read().upper():
+                return '/dev/' + u.split('/')[4]
+        sys.exit('APC UPS not found in /sys/class/hidraw')
+
+    def crc(b):
+        c = 0xFFFF
+        for x in b:
+            c ^= x
+            for _ in range(8):
+                c = (c >> 1) ^ 0xA001 if c & 1 else c >> 1
+        return struct.pack('<H', c)
+
+    class UPS:
+        def __init__(self):
+            self.fd = os.open(find_hidraw(), os.O_RDWR)
+
+        def regs(self, addr, n):
+            # Replies come back a couple of requests late (the UPS keeps a queue), so
+            # resend until one with this request's byte count arrives. A stale reply
+            # for the same block is at most one poll interval old.
+            f = struct.pack('>BBHH', 1, 3, addr, n)
+            f += crc(f)
+            for _ in range(8):
+                os.write(self.fd, bytes([0x90]) + f + bytes(63 - len(f)))
+                if select.select([self.fd], [], [], 1)[0]:
+                    d = os.read(self.fd, 64)
+                    if d[:4] == bytes([0x89, 1, 3, 2 * n]):
+                        return struct.unpack('>%dH' % n, d[4:4 + 2 * n])
+            sys.exit('modbus: no reply for register %d' % addr)
+
+        def read(self):
+            st = self.regs(0, 2)
+            r = self.regs(128, 25)
+            R = lambda a: r[a - 128]
+            S = lambda a: R(a) - 65536 if R(a) > 32767 else R(a)
+            status = (st[0] << 16) | st[1]
+            return {
+                'online': 'ON' if status & 2 else 'OFF',
+                'on_battery': 'ON' if status & 4 else 'OFF',
+                'runtime_min': round(((R(128) << 16) | R(129)) / 60, 1),
+                'charge': round(R(130) / 512, 1),
+                'battery_v': round(S(131) / 32, 2),
+                'temperature': round(S(135) / 128, 1),
+                'load': round(R(138) / 256, 1),
+                'apparent_power': round(R(138) / 256 * NOMINAL_VA / 100),
+                'current': round(R(140) / 32, 2),
+                'output_v': round(R(142) / 64, 1),
+                'frequency': round(R(144) / 128, 2),
+                'energy': (R(145) << 16) | R(146),
+                'input_v': round(R(151) / 64, 1),
+            }
+
+    NOMINAL_VA = int(os.environ.get('NOMINAL_VA', '400'))
+    BASE = 'sai'
+    SENSORS = [  # key, name, unit, device_class, state_class
+        ('input_v', 'Tensión entrada', 'V', 'voltage', 'measurement'),
+        ('output_v', 'Tensión salida', 'V', 'voltage', 'measurement'),
+        ('frequency', 'Frecuencia', 'Hz', 'frequency', 'measurement'),
+        ('current', 'Corriente', 'A', 'current', 'measurement'),
+        ('load', 'Carga', '%', None, 'measurement'),
+        ('apparent_power', 'Potencia aparente', 'VA', 'apparent_power', 'measurement'),
+        ('energy', 'Energía', 'Wh', 'energy', 'total_increasing'),
+        ('charge', 'Batería', '%', 'battery', 'measurement'),
+        ('battery_v', 'Tensión batería', 'V', 'voltage', 'measurement'),
+        ('runtime_min', 'Autonomía', 'min', 'duration', 'measurement'),
+        ('temperature', 'Temperatura', '°C', 'temperature', 'measurement'),
+    ]
+
+    def s(x):
+        b = x.encode()
+        return struct.pack('>H', len(b)) + b
+
+    def packet(kind, body):
+        n, rl = len(body), b''
+        while True:
+            d, n = n % 128, n // 128
+            rl += bytes([d | (0x80 if n else 0)])
+            if not n:
+                return bytes([kind]) + rl + body
+
+    class MQTT:
+        def __init__(self, host, port, user, pw):
+            self.sock = socket.create_connection((host, port), 10)
+            will = BASE + '/status'
+            flags = 0x02 | 0x04 | 0x20 | (0x80 | 0x40 if user else 0)
+            body = s('MQTT') + bytes([4, flags]) + struct.pack('>H', 60)
+            body += s('sai-rpi-01') + s(will) + s('offline')
+            if user:
+                body += s(user) + s(pw)
+            self.sock.sendall(packet(0x10, body))
+            ack = self.sock.recv(4)
+            if len(ack) < 4 or ack[0] != 0x20 or ack[3] != 0:
+                sys.exit('MQTT connect refused: %r' % ack)
+            self.sock.setblocking(False)
+
+        def pub(self, topic, payload, retain=False):
+            self.sock.sendall(packet(0x30 | retain, s(topic) + payload.encode()))
+
+        def ping(self):
+            self.sock.sendall(b'\xc0\x00')
+            try:
+                if self.sock.recv(1024) == b'':
+                    sys.exit('MQTT connection closed')
+            except BlockingIOError:
+                pass
+
+    def discovery(m, serial):
+        dev = {'identifiers': ['apc-' + serial], 'name': 'SAI', 'manufacturer': 'APC',
+               'model': 'Smart-UPS 500', 'serial_number': serial}
+        common = {'state_topic': BASE + '/state', 'availability_topic': BASE + '/status', 'device': dev}
+        for key, name, unit, dc, sc in SENSORS:
+            c = dict(common, name=name, unique_id='sai_' + key, unit_of_measurement=unit,
+                     state_class=sc, value_template='{{ value_json.%s }}' % key)
+            if dc:
+                c['device_class'] = dc
+            m.pub('homeassistant/sensor/sai/%s/config' % key, json.dumps(c), True)
+        for key, name, dc in [('online', 'Red eléctrica', 'power'), ('on_battery', 'En batería', 'problem')]:
+            c = dict(common, name=name, unique_id='sai_' + key, device_class=dc,
+                     value_template='{{ value_json.%s }}' % key)
+            m.pub('homeassistant/binary_sensor/sai/%s/config' % key, json.dumps(c), True)
+
+    ups = UPS()
+    ups.read()  # flush replies left queued in the UPS by an earlier client
+    if not os.environ.get('MQTT_HOST'):
+        print(json.dumps(ups.read()))
+        sys.exit(0)
+    m = MQTT(os.environ['MQTT_HOST'], int(os.environ.get('MQTT_PORT', '1883')),
+             os.environ.get('MQTT_USERNAME'), os.environ.get('MQTT_PASSWORD', ''))
+    discovery(m, os.environ.get('SERIAL', 'ups'))
+    m.pub(BASE + '/status', 'online', True)
+    interval = int(os.environ.get('INTERVAL', '15'))
+    while True:
+        m.pub(BASE + '/state', json.dumps(ups.read()))
+        m.ping()
+        time.sleep(interval)
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sai-exporter
+  namespace: aya
+  labels:
+    app: sai-exporter
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: sai-exporter
+  template:
+    metadata:
+      labels:
+        app: sai-exporter
+      annotations:
+        # Bump to roll the pod when the ConfigMap changes.
+        sai-exporter/config-rev: "1"
+    spec:
+      containers:
+        - name: sai-exporter
+          image: python:3.13-alpine
+          command: [python3, -u, /app/sai_exporter.py]
+          env:
+            - {name: MQTT_HOST, value: mqtt.aya.svc.cluster.local}
+            - {name: MQTT_USERNAME, value: sai}
+            - name: MQTT_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: mqtt-users, key: sai-password}
+            - {name: SERIAL, value: 5S2317T05574}
+            - {name: NOMINAL_VA, value: "400"}
+          volumeMounts:
+            - {name: app, mountPath: /app, readOnly: true}
+          resources:
+            requests: {cpu: 5m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            privileged: true
+      volumes:
+        - name: app
+          configMap:
+            name: sai-exporter
+      nodeSelector:
+        kubernetes.io/hostname: rpi-01
