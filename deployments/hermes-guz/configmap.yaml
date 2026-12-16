@@ -8,15 +8,15 @@ data:
   # drift is re-asserted by the initContainer.
   config.yaml: |
     _config_version: 46
-    # Same model and Strata fallback as deployments/hermes; the reasons are there.
+    # The initContainer re-asserts the model, the fallback and the language.
     model:
-      default: "qwen4-35b-a3b"
+      default: "swift-1.5-heretic-v2-iq3_s-85g"
       provider: openai
     fallback_model:
       - provider: custom
-        model: swift-1.5-heretic-v2-iq3_s-85g
-        base_url: http://strata.strata.svc.cluster.local:8080/v1
-        key_env: STRATA_API_KEY
+        model: qwen4-35b-a3b
+        base_url: http://work-vm-00:8080/v1
+        key_env: NINFER_API_KEY
     auxiliary:
       compression:
         provider: main

@@ -54,6 +54,12 @@ spec:
               # or the agent toggles brings back a way to run code.
               hermes config set agent.disabled_toolsets \
                 '["terminal","file","code_execution","browser","computer_use","delegation","connections","skills","image_gen","kanban"]'
+              hermes config set model.default swift-1.5-heretic-v2-iq3_s-85g
+              hermes config set fallback_model \
+                '[{"provider":"custom","model":"qwen4-35b-a3b","base_url":"http://work-vm-00:8080/v1","key_env":"NINFER_API_KEY"}]'
+              hermes config set display.language es
+              # "Working, 6 min" notices, which are not translated.
+              hermes config set display.long_running_notifications false
               chown 10000:10000 /opt/data/config.yaml /opt/data/SOUL.md
               mkdir -p /casa/backups
               chown 10000:10000 /casa/backups
@@ -122,11 +128,15 @@ spec:
           env:
             - name: TZ
               value: Europe/Madrid
+            # Strata first, the reverse of deployments/hermes: he talks to it
+            # live, and Qwen4 queues for minutes whenever work-vm-00 is in
+            # hybrid mode and forwards to itx-kyoma.
             - name: OPENAI_BASE_URL
-              value: http://work-vm-00:8080/v1
-            - name: STRATA_API_KEY
-              value: none
+              value: http://strata.strata.svc.cluster.local:8080/v1
             - name: OPENAI_API_KEY
+              value: none
+            # Read by the fallback entry's key_env.
+            - name: NINFER_API_KEY
               valueFrom:
                 secretKeyRef:
                   name: hermes-guz-env
@@ -143,6 +153,12 @@ spec:
                 secretKeyRef:
                   name: hermes-guz-env
                   key: TELEGRAM_ALLOWED_USERS
+                  optional: true
+            - name: TELEGRAM_HOME_CHANNEL
+              valueFrom:
+                secretKeyRef:
+                  name: hermes-guz-env
+                  key: TELEGRAM_HOME_CHANNEL
                   optional: true
             - name: API_SERVER_ENABLED
               value: "true"
