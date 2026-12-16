@@ -1,6 +1,8 @@
 # Tdarr distributed worker, runs as a DaemonSet on every node labelled
-# workload=media (work-vm-{00,01,02}), plus nodes labelled tdarr=strata-idle,
-# where it transcodes only while Strata is idle (tdarr-strata-yield.yaml).
+# workload=media (work-vm-{00,01,02}), plus nodes labelled tdarr=strata-idle
+# (kubernetes-10, Strata's machine). Those transcode on the same hours as the rest:
+# the library schedule in Tdarr. Until 2026-12-16 they also paused ffmpeg whenever
+# Strata had a request; with NInfer that cost only 3% (52.1 vs 53.7 tok/s), so it went.
 #
 # Each pod registers as ${HOSTNAME}-pod (downward API) so the server sees
 # them as distinct nodes. CPU limit is ~80% of an 8c/16t Ryzen 7 7700.
@@ -46,7 +48,6 @@ spec:
                 app: tdarr-node
         spec:
             enableServiceLinks: false
-            serviceAccountName: tdarr-node
             affinity:
                 nodeAffinity:
                     requiredDuringSchedulingIgnoredDuringExecution:
@@ -110,9 +111,6 @@ spec:
                         mountPath: /media
                       - name: sidecar
                         mountPath: /sidecar
-                      # s6 runs it next to tdarr_node; see tdarr-strata-yield.yaml.
-                      - name: strata-yield
-                        mountPath: /etc/services.d/strata-yield
                   resources:
                       requests:
                           memory: 1Gi
@@ -157,10 +155,6 @@ spec:
                           memory: 128Mi
                           cpu: 100m
             volumes:
-                - name: strata-yield
-                  configMap:
-                      name: tdarr-strata-yield
-                      defaultMode: 0755
                 - name: configs
                   emptyDir: {}
                 - name: sidecar
