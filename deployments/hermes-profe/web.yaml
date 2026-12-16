@@ -137,6 +137,8 @@ data:
             if role not in ("user", "assistant") or not text or text.startswith("[CONTEXT"):
                 continue
             mine = role == "user"
+            if not mine and text.startswith("Your request was not processed"):  # left by hermes after a stop
+                text = "Parado antes de contestar."
             # What it says between tools is replaced by its final answer.
             if out and not mine and not out[-1]["yo"]:
                 out.pop()
@@ -428,7 +430,9 @@ data:
     let current = null, timer = null, attached = [], shown = "", titles = {};
 
     async function call(path, options = {}) {
-      const r = await fetch(path, { ...options, headers: { "X-Pagina": "1", ...options.headers } });
+      // A connection lost halfway would hang for ever, and the page with it.
+      const signal = options.body instanceof FormData ? undefined : AbortSignal.timeout(30000);
+      const r = await fetch(path, { signal, ...options, headers: { "X-Pagina": "1", ...options.headers } });
       if (r.status === 401 && path !== "/api/entrar") showLogin();
       if (!r.ok) throw Object.assign(new Error(r.status), { status: r.status });
       return r.json();
@@ -808,3 +812,28 @@ spec:
               app: hermes-profe
       ports:
         - port: 8642
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: profe-https
+  namespace: hermes-profe
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: profe.${BASE_DOMAIN}
+      http:
+        paths:
+          - pathType: Prefix
+            path: /
+            backend:
+              service:
+                name: hermes-profe-web
+                port:
+                  number: 80
+  tls:
+    - secretName: profe.${BASE_DOMAIN}
+      hosts:
+        - profe.${BASE_DOMAIN}
