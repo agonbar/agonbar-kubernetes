@@ -2,10 +2,9 @@
 # (DNS-01) instead of HTTP-01 through traefik. Use it for names that resolve to
 # tailnet/LAN addresses, e.g. sure.adriangonzalezbarbosa.eu -> nas02-k3s.
 #
-# Credentials: cert-manager 1.16 hands the webhook the Certificate's namespace,
-# not cert-manager's, even for a ClusterIssuer. So each namespace that requests
-# a certificate from this issuer needs its own sealed `ovh-dns-credentials`
-# Secret plus a Role letting the webhook read it (see deployments/sure/ovh-dns.yaml).
+# Credentials: cert-manager 1.21 makes the webhook read them from its own
+# namespace (ovh-dns-credentials.yaml). 1.16 used the Certificate's namespace,
+# which is why deployments/sure still carries a copy.
 # The OVH token can only touch this zone. Copy of record:
 # dotfiles/nix/secrets/ovh-dns-adriangonzalezbarbosa.age; recreate it with
 # scripts/ovh-dns-token-wizard.sh.

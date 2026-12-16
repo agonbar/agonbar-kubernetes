@@ -1,0 +1,72 @@
+# Identity: a ServiceAccount token that lives in jhonny-system. Deleting the
+# Secret jhonny-kubectl revokes it at once, unlike a client certificate.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: jhonny
+  namespace: jhonny-system
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: jhonny-kubectl
+  namespace: jhonny-system
+  annotations:
+    kubernetes.io/service-account.name: jhonny
+type: kubernetes.io/service-account-token
+---
+# Not the built-in `admin` role: that one can create NetworkPolicies, which are
+# additive, so the tenant could open its own cage. Also left out on purpose:
+# cert-manager objects, Traefik CRDs, RBAC, daemonsets, pods/proxy and
+# services/proxy.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: jhonny
+  namespace: jhonny
+rules:
+  - apiGroups: [""]
+    resources: [pods, services, configmaps, secrets, persistentvolumeclaims, serviceaccounts]
+    verbs: [get, list, watch, create, update, patch, delete, deletecollection]
+  - apiGroups: [""]
+    resources: [pods/exec, pods/attach, pods/portforward]
+    verbs: [get, create]
+  - apiGroups: [""]
+    resources: [pods/log, pods/status, events, endpoints, resourcequotas, limitranges]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, deployments/scale, replicasets, statefulsets, statefulsets/scale]
+    verbs: [get, list, watch, create, update, patch, delete, deletecollection]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: [get, list, watch, create, update, patch, delete, deletecollection]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, list, watch, create, update, patch, delete, deletecollection]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, list, watch]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [get, list, watch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list, watch]
+  - apiGroups: [metrics.k8s.io]
+    resources: [pods]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: jhonny
+  namespace: jhonny
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: jhonny
+subjects:
+  - kind: ServiceAccount
+    name: jhonny
+    namespace: jhonny-system

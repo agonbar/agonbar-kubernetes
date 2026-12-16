@@ -1,0 +1,51 @@
+# Wildcard certificate for the tenant's subdomain. Traefik picks certificates by
+# SNI from any Ingress, so the one below covers every host the tenant creates
+# and the private key never enters the `jhonny` namespace.
+#
+# DNS: `*.jhonny` has its own A record (scripts/ovh-dns.sh). The zone wildcard
+# is not enough, it stops matching while the ACME TXT record exists.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: jhonny-wildcard
+  namespace: jhonny-system
+spec:
+  secretName: jhonny-wildcard-tls
+  issuerRef:
+    kind: ClusterIssuer
+    name: letsencrypt-dns-ovh
+  dnsNames:
+    - "*.jhonny.${BASE_DOMAIN}"
+---
+# Only here to load the certificate. The Service has no pods behind it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: tls-holder
+  namespace: jhonny-system
+spec:
+  ports:
+    - port: 80
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: tls-holder
+  namespace: jhonny-system
+spec:
+  ingressClassName: traefik
+  tls:
+    - secretName: jhonny-wildcard-tls
+      hosts:
+        - "*.jhonny.${BASE_DOMAIN}"
+  rules:
+    - host: tls-holder.jhonny.${BASE_DOMAIN}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: tls-holder
+                port:
+                  number: 80

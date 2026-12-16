@@ -1,0 +1,16 @@
+# jhonny: where the tenant deploys. jhonny-system: what serves the tenant but
+# the tenant must not see or edit (API token, wildcard key, volume provisioner).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: jhonny
+  labels:
+    tenant: jhonny
+    # No privileged pods, hostPath, hostNetwork, hostPID or hostPort.
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/enforce-version: latest
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: jhonny-system

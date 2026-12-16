@@ -1,0 +1,239 @@
+# What quota, RBAC and NetworkPolicy cannot express. The mutating policies fill
+# in the settings so ordinary manifests just work; the validating ones refuse
+# what would reach outside the sandbox.
+#
+# Every pod: pinned to ovh02, root inside is not root on the node (hostUsers),
+# no NET_RAW (ARP spoofing on the node bridge) and no setuid escalation.
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: tenant-jhonny-pods
+spec:
+  failurePolicy: Fail
+  reinvocationPolicy: Never
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [pods]
+  mutations:
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: >-
+          (has(object.spec.nodeSelector) ? [] : [JSONPatch{op: "add", path: "/spec/nodeSelector", value: {}}])
+          + [JSONPatch{op: "add", path: "/spec/nodeSelector/kubernetes.io~1hostname", value: "ovh02"},
+             JSONPatch{op: "add", path: "/spec/hostUsers", value: false}]
+    # k3s applies NetworkPolicy a moment after a pod starts, and a connection
+    # opened in that gap outlives it. This container runs first and holds the
+    # pod until the API server (on the node) and CoreDNS metrics (in a pod) stop
+    # answering. No tenant code runs before that.
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: >-
+          (has(object.spec.initContainers) ? [] : [JSONPatch{op: "add", path: "/spec/initContainers", value: []}])
+          + [JSONPatch{op: "add", path: "/spec/initContainers/0", value: {
+              "name": dyn("wait-for-network-policy"),
+              "image": dyn("rancher/mirrored-library-busybox:1.37.0"),
+              "imagePullPolicy": dyn("IfNotPresent"),
+              "command": dyn(["sh", "-c", "while nc -z -w 1 100.72.0.34 6443 || nc -z -w 1 10.43.0.10 9153; do sleep 0.2; done"]),
+              "resources": dyn({
+                "requests": {"cpu": "10m", "memory": "16Mi", "ephemeral-storage": "16Mi"},
+                "limits": {"cpu": "50m", "memory": "16Mi", "ephemeral-storage": "16Mi"}})}}]
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: >-
+          [0, 1, 2, 3, 4, 5, 6, 7].filter(i, i < size(object.spec.containers)).map(i, !has(object.spec.containers[i].securityContext),
+            JSONPatch{op: "add", path: "/spec/containers/" + string(i) + "/securityContext", value: Object.spec.containers.securityContext{}})
+          + [0, 1, 2, 3, 4, 5, 6, 7].filter(i, i < size(object.spec.containers)).map(i,
+            JSONPatch{op: "add", path: "/spec/containers/" + string(i) + "/securityContext/allowPrivilegeEscalation", value: false})
+          + [0, 1, 2, 3, 4, 5, 6, 7].filter(i, i < size(object.spec.containers)).map(i,
+            JSONPatch{op: "add", path: "/spec/containers/" + string(i) + "/securityContext/capabilities",
+              value: Object.spec.containers.securityContext.capabilities{
+                add: object.spec.containers[i].?securityContext.?capabilities.?add.orValue([]),
+                drop: object.spec.containers[i].?securityContext.?capabilities.?drop.orValue([]) + ["NET_RAW"]}})
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: >-
+          !has(object.spec.initContainers) ? [] :
+          [0, 1, 2, 3, 4, 5, 6, 7].filter(i, i < size(object.spec.initContainers)).map(i, !has(object.spec.initContainers[i].securityContext),
+            JSONPatch{op: "add", path: "/spec/initContainers/" + string(i) + "/securityContext", value: Object.spec.initContainers.securityContext{}})
+          + [0, 1, 2, 3, 4, 5, 6, 7].filter(i, i < size(object.spec.initContainers)).map(i,
+            JSONPatch{op: "add", path: "/spec/initContainers/" + string(i) + "/securityContext/allowPrivilegeEscalation", value: false})
+          + [0, 1, 2, 3, 4, 5, 6, 7].filter(i, i < size(object.spec.initContainers)).map(i,
+            JSONPatch{op: "add", path: "/spec/initContainers/" + string(i) + "/securityContext/capabilities",
+              value: Object.spec.initContainers.securityContext.capabilities{
+                add: object.spec.initContainers[i].?securityContext.?capabilities.?add.orValue([]),
+                drop: object.spec.initContainers[i].?securityContext.?capabilities.?drop.orValue([]) + ["NET_RAW"]}})
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: tenant-jhonny-pods
+spec:
+  policyName: tenant-jhonny-pods
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: jhonny
+---
+# Every volume goes to the capped disk, whatever class was asked for.
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: tenant-jhonny-pvcs
+spec:
+  failurePolicy: Fail
+  reinvocationPolicy: Never
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [persistentvolumeclaims]
+  mutations:
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          Object{spec: Object.spec{storageClassName: "jhonny"}}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: tenant-jhonny-pvcs
+spec:
+  policyName: tenant-jhonny-pvcs
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: jhonny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: tenant-jhonny-pods
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        # UPDATE too: the image of a container can be changed on a live pod.
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  variables:
+    - name: all
+      expression: object.spec.containers + object.spec.?initContainers.orValue([])
+  validations:
+    - expression: >-
+        object.spec.?hostUsers.orValue(true) == false
+        && object.spec.?nodeSelector[?"kubernetes.io/hostname"].orValue("") == "ovh02"
+        && object.spec.?nodeName.orValue("ovh02") in ["", "ovh02"]
+      message: pods run on ovh02 and with hostUsers=false
+    - expression: >-
+        variables.all.all(c,
+          c.?securityContext.?allowPrivilegeEscalation.orValue(true) == false
+          && c.?securityContext.?capabilities.?drop.orValue([]).exists(d, d in ["ALL", "NET_RAW"]))
+      message: at most 8 containers and 7 init containers per pod
+    - expression: >-
+        object.spec.?initContainers[?0].?name.orValue("") == "wait-for-network-policy"
+        && object.spec.initContainers[0].image == "rancher/mirrored-library-busybox:1.37.0"
+      message: the wait-for-network-policy container cannot be changed
+    # The kubelet mounts inline nfs, iscsi and csi volumes itself, so they would
+    # bypass the NetworkPolicy and reach the NAS.
+    - expression: >-
+        object.spec.?volumes.orValue([]).all(v,
+          has(v.configMap) || has(v.secret) || has(v.emptyDir) || has(v.projected)
+          || has(v.downwardAPI) || has(v.persistentVolumeClaim) || has(v.ephemeral))
+      message: allowed volumes are configMap, secret, emptyDir, projected, downwardAPI and persistentVolumeClaim
+    - expression: object.spec.?priorityClassName.orValue("") == ""
+      message: priorityClassName is not allowed
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: tenant-jhonny-pods
+spec:
+  policyName: tenant-jhonny-pods
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: jhonny
+---
+# ExternalName and externalIPs point Traefik or other pods at arbitrary hosts.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: tenant-jhonny-services
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [services]
+  validations:
+    - expression: object.spec.?type.orValue("ClusterIP") == "ClusterIP" && size(object.spec.?externalIPs.orValue([])) == 0
+      message: only ClusterIP services, use an Ingress to publish something
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: tenant-jhonny-services
+spec:
+  policyName: tenant-jhonny-services
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: jhonny
+---
+# Traefik serves every namespace, so an Ingress could take over any hostname.
+# Hosts stay under the tenant's subdomain. Paths and Traefik annotations are
+# restricted because Traefik pastes them into its routing rule. No spec.tls: a
+# certificate supplied there would be offered for other people's hostnames.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: tenant-jhonny-ingresses
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [networking.k8s.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [ingresses]
+  validations:
+    - expression: >-
+        !has(object.spec.defaultBackend)
+        && size(object.spec.?rules.orValue([])) > 0
+        && object.spec.rules.all(r,
+          r.?host.orValue("").matches("^[a-z0-9.-]+$")
+          && r.?host.orValue("").endsWith(".jhonny.${BASE_DOMAIN}"))
+      message: every rule needs a host under .jhonny.${BASE_DOMAIN}, and defaultBackend is not allowed
+    - expression: size(object.spec.?tls.orValue([])) == 0
+      message: remove spec.tls, HTTPS for *.jhonny.${BASE_DOMAIN} is already set up
+    - expression: >-
+        object.spec.?rules.orValue([]).all(r,
+          r.?http.?paths.orValue([]).all(p, p.?path.orValue("/").matches("^/[A-Za-z0-9._~/%-]*$")))
+      message: paths may only contain letters, digits and . _ ~ / % -
+    - expression: >-
+        object.metadata.?annotations.orValue({}).all(k,
+          !k.startsWith("traefik.ingress.kubernetes.io/")
+          || k == "traefik.ingress.kubernetes.io/router.entrypoints")
+      message: the only Traefik annotation allowed is router.entrypoints
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: tenant-jhonny-ingresses
+spec:
+  policyName: tenant-jhonny-ingresses
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: jhonny

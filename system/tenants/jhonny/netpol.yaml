@@ -1,0 +1,53 @@
+# In: the tenant's own pods and Traefik (which runs in kube-system).
+# Out: DNS, its own pods, and the public internet on a few TCP ports. The rest
+# of the cluster, the tailnet, both LANs and ovh02 itself are unreachable.
+# The port list keeps a hacked app from sending spam (25) or scanning SSH.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: isolation
+  namespace: jhonny
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: {}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+  egress:
+    - to:
+        - podSelector: {}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 80.241.214.254/32
+      ports:
+        - {port: 80, protocol: TCP}
+        - {port: 443, protocol: TCP}
+        # SMTP submission, hosted Postgres (and Supabase's pooler), MongoDB Atlas.
+        - {port: 465, protocol: TCP}
+        - {port: 587, protocol: TCP}
+        - {port: 5432, protocol: TCP}
+        - {port: 6543, protocol: TCP}
+        - {port: 27017, protocol: TCP}
