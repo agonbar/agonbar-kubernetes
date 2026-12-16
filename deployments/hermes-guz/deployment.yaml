@@ -60,6 +60,8 @@ spec:
                 '[{"provider":"custom","model":"qwen4-35b-a3b","base_url":"http://work-vm-00:8080/v1","key_env":"NINFER_API_KEY"}]'
               hermes config set mcp_servers.taller.url http://hermes-guz-taller.hermes-guz.svc.cluster.local:8766/mcp
               hermes config set mcp_servers.taller.timeout 600
+              # He was told to type /new when a chat goes wrong: no extra question.
+              hermes config set approvals.destructive_slash_confirm false
               hermes config set display.language es
               # "Working, 6 min" notices, which are not translated.
               hermes config set display.long_running_notifications false

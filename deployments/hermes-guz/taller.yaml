@@ -54,6 +54,8 @@ data:
         """Ejecuta una orden de bash en /cuentas, la carpeta de documentos. Hay pdftotext, pdftoppm, soffice, python
         con openpyxl, pypdf y docx (usa "python", no "python3"), y html-a-pdf ENTRADA.html SALIDA.pdf. Sin internet.
         Los archivos que manda la persona por el chat se leen en su misma ruta, /opt/data/cache/documents/...
+        Para mandarle a la persona un archivo de /cuentas no hay que copiarlo a ningún sitio: escribe en tu respuesta
+        una línea con MEDIA:/cuentas/nombre.pdf y le llega adjunto.
         Antes de cada orden se guarda una copia de todo, que se recupera con versiones y recuperar."""
         snapshot("antes de: " + comando)
         p = subprocess.Popen(["bash", "-c", comando], cwd=DIR, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
