@@ -65,7 +65,7 @@ spec:
                       - |
                         getent group 950 >/dev/null || groupadd -g 950 amule
                         getent passwd 950 >/dev/null || useradd -u 950 -g 950 -s /usr/sbin/nologin -d /home/amule -M -N amule
-                        exec /home/entrypoint.sh
+                        exec /bin/bash /home/entrypoint.sh
                   env:
                       - name: PGID
                         value: '950'
