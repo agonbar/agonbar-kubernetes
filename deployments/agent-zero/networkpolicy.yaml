@@ -11,8 +11,8 @@ metadata:
   namespace: agent-zero
 spec:
   podSelector:
-    matchExpressions:
-      - {key: app, operator: In, values: [agent-zero, agent-zero-guz]}
+    matchLabels:
+      app: agent-zero
   policyTypes: [Ingress, Egress]
   ingress:
     - ports:
