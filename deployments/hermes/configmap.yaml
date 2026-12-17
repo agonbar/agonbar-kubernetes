@@ -449,10 +449,11 @@ data:
         "pack_extract": "auto",     # a download of such a show holds empty episodes: import them by number, lengths fit
         "pack_extract_check": "ask",  # same, but a length or score check failed
         "no_source": "notice",      # one-season show with no release left and no pack with seeds
+        "dead_torrents": "auto",    # torrents at 0 % for a day with no live download: delete (frees qBittorrent active slots)
     }
 
     SUPERSEDE = {"paused", "held_lang_ok", "held_lang_wrong", "pack_ok", "pack_better", "wrongseries", "redundant", "stalled_partial", "disk"}
-    RECUR_OK = {"paused", "disk"}  # auto again when the case comes back; other types ask the second time
+    RECUR_OK = {"paused", "disk", "dead_torrents"}  # auto again when the case comes back; other types ask the second time
     FAMILY = {"held_retry": "held"}  # changing within a family is not news: no new question
     SWAP_TYPES = {"wrongseries", "wrongseries_dl"}
     SWAPS_PER_SLOT_DAY = 3   # past this many automatic swaps of one slot in 24 h, ask: something keeps choosing badly
@@ -474,6 +475,8 @@ data:
          lambda b: isinstance(b, dict) and set(b) == {"force", "slot_id"} and b["force"] is True and isinstance(b["slot_id"], int)),
         ("qbit", "POST", re.compile(r"^/api/v2/torrents/delete$"),
          lambda b: isinstance(b, dict) and set(b) == {"hash"} and re.fullmatch(r"[0-9a-f]{40}", b["hash"] or "")),
+        ("qbit", "POST", re.compile(r"^/api/v2/torrents/delete$"),
+         lambda b: isinstance(b, dict) and set(b) == {"hash", "dead"} and b["dead"] is True and re.fullmatch(r"[0-9a-f]{40}", b["hash"] or "")),
     ]
 
 
@@ -768,6 +771,14 @@ data:
                     best = {k: x[k] for k in ("id", "name", "size", "seeders")}
         cache[f"pack:t{t['id']}"] = {"at": time.time(), "rel": best, "skip": sorted(skip)}
         return best
+
+
+    DEAD_STATES = {"stalledDL", "metaDL"}
+
+
+    def dead_owner_ok(d):
+        """A dead torrent may go when HolyArrs has no live download for it: none, id 0, or failed."""
+        return d is None or not d["id"] or d["phase"] == "failed"
 
 
     def call(method, path, body=None, kind="holyarrs"):
@@ -1155,6 +1166,23 @@ data:
                         "options": [{"label": "cambiar de release (la marca como fallida, la rechaza y busca otra)",
                                      "calls": [call("POST", f"/api/v1/downloads/{d['id']}/mark-failed")]}]}
 
+        # 3b. Dead torrents. HolyArrs leaves the torrent of a failed download in qBittorrent
+        # (remove_failed is off), and some torrents have no download at all (id 0). Started
+        # but inactive, each holds one of qBittorrent's max_active_torrents slots (40) for
+        # good; with all of them taken the queue stops (2026-12-18: 39 dead ones froze 93
+        # queued downloads for 42 h). Deleted: never got a byte (progress 0, nothing on disk
+        # to lose), added over a day ago, and no live HolyArrs download owns it.
+        downer = {d["hash"].lower(): d for d in view if d.get("hash")}
+        dead = [t for t in qb.get("/api/v2/torrents/info")
+                if t["state"] in DEAD_STATES and not t["progress"] and time.time() - t["added_on"] > DAY
+                and dead_owner_ok(downer.get(t["hash"].lower()))]
+        if dead:
+            out["dead:torrents"] = {
+                "type": "dead_torrents", "show": "qBittorrent", "ep": "", "why": f"{len(dead)} torrents muertos al 0 %",
+                "text": f"{len(dead)} torrents al 0 % sin semillas desde hace más de un día ocupan huecos activos de qBittorrent",
+                "options": [{"label": f"borrar {len(dead)} torrents muertos al 0 %: " + "; ".join(t["name"][:50] for t in dead[:10]),
+                             "calls": [call("POST", "/api/v2/torrents/delete", {"hash": t["hash"].lower(), "dead": True}, "qbit") for t in dead]}]}
+
         # 3. Torrents SSD. Delete first: HolyArrs downloads already imported (done, every
         # slot holding a library file) that are complete in qBittorrent, biggest first, until
         # free reaches the threshold plus a margin. Imports are copies (the SSD and the
@@ -1298,6 +1326,16 @@ data:
                 if not d or d["phase"] != c["expect"]:
                     results.append({"call": c, "status": "saltado", "body": f"ya no está {c['expect']}"})
                     continue
+            if c["kind"] == "qbit" and c["body"].get("dead"):
+                h = c["body"]["hash"]
+                t = qb.get("/api/v2/torrents/info?hashes=" + h)
+                d = next((d for d in view if (d.get("hash") or "").lower() == h), None)
+                if not t or t[0]["progress"] or t[0]["state"] not in DEAD_STATES or not dead_owner_ok(d):
+                    results.append({"call": c, "status": "saltado", "body": "ya no está, ha bajado algo o es de una descarga viva"})
+                    continue
+                status = qb.post("/api/v2/torrents/delete", {"hashes": h, "deleteFiles": "true"})
+                results.append({"call": c, "status": status, "body": t[0]["name"]})
+                continue
             if c["kind"] == "qbit":
                 owner = {d["hash"].lower(): d for d in view if d.get("hash")}
                 h = c["body"]["hash"]
@@ -1410,6 +1448,7 @@ data:
         "redundant": "descarga sobrante borrada ({why})",
         "ran_out_pack": "sin releases que valgan, bajo el pack «{why}»",
         "pack_extract": "importados del pack «{why}»",
+        "dead_torrents": "borrados {why}",
     }
 
 
