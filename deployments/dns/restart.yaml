@@ -1,0 +1,72 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: adguard-restarter
+  namespace: dns
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: adguard-restarter
+  namespace: dns
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["adguard"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: adguard-restarter
+  namespace: dns
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: adguard-restarter
+subjects:
+  - kind: ServiceAccount
+    name: adguard-restarter
+    namespace: dns
+---
+# Reinicio semanal para que AdGuard coja el certificado renovado. v1.0.2 no lo
+# recarga cuando kubelet cambia el Secret (probado: con el cambio de symlink
+# ..data siguio sirviendo el viejo), y en el cluster no hay reloader. cert-manager
+# renueva 30 dias antes de caducar, asi que una vez por semana sobra. Recreate:
+# unos segundos sin DNS el domingo de madrugada.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: adguard-restart
+  namespace: dns
+spec:
+  schedule: "30 4 * * 0"
+  timeZone: Europe/Madrid
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      ttlSecondsAfterFinished: 3600
+      template:
+        spec:
+          serviceAccountName: adguard-restarter
+          restartPolicy: OnFailure
+          containers:
+            - name: kubectl
+              image: rancher/kubectl:v1.36.2@sha256:06c7a7a9772737494ae1e0c3af90f1b5385630c147e47c1c7cea92f4bed55fbe
+              command:
+                - kubectl
+                - -n
+                - dns
+                - rollout
+                - restart
+                - deployment/adguard
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  cpu: 100m
+                  memory: 64Mi

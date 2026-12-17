@@ -1,0 +1,58 @@
+# Deny por defecto. Entra: DoT/DoQ (8853, publicado como 853 en ovh02) desde
+# cualquier sitio, y el puerto HTTP de AdGuard (DoH y panel) solo desde traefik.
+# El panel se usa con kubectl port-forward, que no pasa por aqui.
+# Sale: DNS a internet (recursion de Unbound y bootstrap), 853 (fallback Quad9),
+# 443 (descarga de listas) y kube-dns.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: adguard
+  namespace: dns
+spec:
+  podSelector:
+    matchLabels:
+      app: adguard
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - {port: 8853, protocol: TCP}
+        - {port: 8853, protocol: UDP}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - {port: 3000, protocol: TCP}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    # Internet publico solamente: un resolvedor abierto a ClientIDs no debe
+    # poder sondear la red del cluster, la LAN ni la tailnet.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 169.254.0.0/16
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+        - {port: 853, protocol: TCP}
+        - {port: 443, protocol: TCP}

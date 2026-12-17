@@ -1,0 +1,26 @@
+# DoH por traefik: TLS termina en el ingress con el mismo certificado que DoT y
+# AdGuard sirve DoH sin cifrar detras (http.doh.insecure_enabled, trusted_proxies
+# 10.42.0.0/16). Solo se publica /dns-query: el panel, en el mismo puerto, no
+# tiene ruta.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: adguard-doh
+  namespace: dns
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: dns.${BASE_DOMAIN}
+      http:
+        paths:
+          - pathType: Prefix
+            path: /dns-query
+            backend:
+              service:
+                name: adguard
+                port:
+                  number: 3000
+  tls:
+    - secretName: dns-tls
+      hosts:
+        - dns.${BASE_DOMAIN}

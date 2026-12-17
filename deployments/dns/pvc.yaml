@@ -1,0 +1,14 @@
+# Workdir de AdGuard (querylog, estadisticas, listas descargadas). local-path en
+# ovh02, el mismo nodo al que esta fijado el pod.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: adguard-work
+  namespace: dns
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 2Gi

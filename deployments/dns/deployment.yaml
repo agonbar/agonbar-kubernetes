@@ -1,0 +1,213 @@
+# Resolvedor DNS publico para mis redes: AdGuard Home (filtrado y DoT/DoQ/DoH) con
+# un Unbound recursivo al lado, en el mismo pod, que solo escucha en 127.0.0.1.
+#
+# Fijado a ovh02 porque es el nodo con IP publica (80.241.214.254): DoT y DoQ
+# salen por hostPort 853 de ese nodo. Recreate porque dos pods no pueden tener
+# el mismo hostPort.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: adguard
+  namespace: dns
+  labels:
+    app: adguard
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: adguard
+  template:
+    metadata:
+      labels:
+        app: adguard
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/hostname: ovh02
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+        - name: work
+          persistentVolumeClaim:
+            claimName: adguard-work
+        - name: conf
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        - name: template
+          configMap:
+            name: adguard-config
+        - name: unbound-config
+          configMap:
+            name: unbound-config
+        - name: certs
+          secret:
+            secretName: dns-tls
+      initContainers:
+        # Renderiza la config desde ConfigMap + Secret y la valida con el propio
+        # binario: si no es valida, el pod no arranca.
+        - name: render-config
+          image: adguard/adguardhome:v1.0.2@sha256:bf07bd1fcdc47c4b5878897442d77ff8ed103de9cbe65c6b1d868829bf86d152
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              sed -e "s|@ADMIN_PASSWORD_HASH@|$ADMIN_PASSWORD_HASH|" \
+                  -e "s|@ALLOWED_CLIENTS@|$ALLOWED_CLIENTS|" \
+                  /template/AdGuardHome.yaml > /opt/adguardhome/conf/AdGuardHome.yaml
+              /opt/adguardhome/AdGuardHome --check-config --no-permcheck \
+                -c /opt/adguardhome/conf/AdGuardHome.yaml -w /opt/adguardhome/work
+          env:
+            - name: ADMIN_PASSWORD_HASH
+              valueFrom:
+                secretKeyRef:
+                  name: adguard
+                  key: ADMIN_PASSWORD_HASH
+            - name: ALLOWED_CLIENTS
+              valueFrom:
+                secretKeyRef:
+                  name: adguard
+                  key: ALLOWED_CLIENTS
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            # El binario de la imagen lleva la file capability net_bind_service;
+            # sin ella en el bounding set, exec falla con EPERM. No se usa:
+            # todos los puertos del contenedor son altos.
+            capabilities:
+              drop: ["ALL"]
+              add: ["NET_BIND_SERVICE"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          volumeMounts:
+            - name: template
+              mountPath: /template
+            - name: conf
+              mountPath: /opt/adguardhome/conf
+            - name: work
+              mountPath: /opt/adguardhome/work
+            - name: certs
+              mountPath: /certs
+              readOnly: true
+      containers:
+        - name: adguard
+          image: adguard/adguardhome:v1.0.2@sha256:bf07bd1fcdc47c4b5878897442d77ff8ed103de9cbe65c6b1d868829bf86d152
+          args:
+            - --no-check-update
+            - --no-permcheck
+            - -c
+            - /opt/adguardhome/conf/AdGuardHome.yaml
+            - -w
+            - /opt/adguardhome/work
+          env:
+            - name: TZ
+              value: Europe/Madrid
+          ports:
+            # Panel web y DoH sin cifrar. Solo traefik llega (networkpolicy.yaml).
+            - name: http
+              containerPort: 3000
+            - name: dot
+              containerPort: 8853
+              hostPort: 853
+              protocol: TCP
+            - name: doq
+              containerPort: 8853
+              hostPort: 853
+              protocol: UDP
+          startupProbe:
+            tcpSocket:
+              port: 3000
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            tcpSocket:
+              port: 8853
+            periodSeconds: 30
+            failureThreshold: 4
+          readinessProbe:
+            tcpSocket:
+              port: 8853
+            periodSeconds: 10
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+              add: ["NET_BIND_SERVICE"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 768Mi
+          volumeMounts:
+            - name: conf
+              mountPath: /opt/adguardhome/conf
+            - name: work
+              mountPath: /opt/adguardhome/work
+            - name: tmp
+              mountPath: /tmp
+            - name: certs
+              mountPath: /certs
+              readOnly: true
+        - name: unbound
+          image: klutchell/unbound:v1.26.3@sha256:708f2bb58bf9e3939f01b2a56007fbf07a306b966188a651b783d9816135d1cc
+          args: ["-c", "/etc/unbound-k8s/unbound.conf"]
+          ports:
+            - name: unbound
+              containerPort: 5335
+              protocol: UDP
+          livenessProbe:
+            exec:
+              command: ["drill", "-p", "5335", ".", "NS", "@127.0.0.1"]
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 6
+          securityContext:
+            # El usuario unbound de la imagen, dueno de /var/unbound/root.key.
+            runAsUser: 101
+            runAsGroup: 102
+            allowPrivilegeEscalation: false
+            # unbound reescribe root.key (RFC 5011) dentro de la imagen.
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: unbound-config
+              mountPath: /etc/unbound-k8s
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: adguard
+  namespace: dns
+spec:
+  selector:
+    app: adguard
+  ports:
+    - name: http
+      port: 3000
+      targetPort: 3000

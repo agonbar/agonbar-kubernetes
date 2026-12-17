@@ -17,6 +17,7 @@ system/democratic-csi
 deployments/agonbar
 deployments/aya
 deployments/dawarich
+deployments/dns
 deployments/games
 deployments/hermes
 deployments/immich
