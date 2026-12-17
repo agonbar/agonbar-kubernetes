@@ -516,15 +516,13 @@ data:
     # piracy/bookorbit-data is a cover cache: BookOrbit regenerates covers/ from
     # the books, its database lives in the Postgres on nas02, and the only other
     # file is one user avatar. Nothing in it is worth a nightly copy.
-    # agent-zero/agent-zero-usr has its own nightly tar to nas02
-    # (deployments/agent-zero/backup.yaml).
     # lamg/music-assistant-data-nas02 and aya/music-assistant-data: Music Assistant
     # opens auth.db and library.db with exclusive locking (WAL, no -shm), so
     # sqlite3 .backup gets "database is locked" while it runs, even with a busy
     # timeout. What is in there can be redone by hand: the library is rebuilt from
     # Jellyfin, settings.json holds the provider setup and auth.db the logins. A loss
     # means onboarding again, re-adding Jellyfin and re-adding HA's integration.
-    COVERAGE_SKIP="desguace-staging/db-data immich/immich-db-data-local dawarich/dawarich-db-data-pg18 piracy/bookorbit-data agent-zero/agent-zero-usr lamg/music-assistant-data-nas02 aya/music-assistant-data"
+    COVERAGE_SKIP="desguace-staging/db-data immich/immich-db-data-local dawarich/dawarich-db-data-pg18 piracy/bookorbit-data lamg/music-assistant-data-nas02 aya/music-assistant-data"
 
     check_coverage() {
       echo "========================================="
