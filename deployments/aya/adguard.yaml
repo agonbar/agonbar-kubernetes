@@ -1,7 +1,9 @@
 # AdGuard Home de aya. Sustituye al Pi-hole (pihole-ha) en el VIP de
 # kube-vip-aya 192.168.1.26:53, el DNS1 que reparte el DHCP del router.
 # Capa ligera: cache y solo AdGuard DNS filter. El filtrado pesado lo hace
-# ovh02 (deployments/dns), al que se sube por DoT con el ClientID de aya.
+# ovh02 (deployments/dns) y el DNS de Sensei (dns.senseizero.es), a los que se
+# sube por DoT, cada uno con su ClientID, repartiendo carga entre los dos. Si
+# caen ambos, Quad9 por DoT. Nada sale en claro hacia el ISP.
 #
 # La config es codigo: el initContainer la renderiza en cada arranque con el
 # Secret adguard (adguard-sealedsecret.yaml, lo genera
@@ -67,10 +69,11 @@ data:
       local_ptr_upstreams: []
       upstream_dns:
         - tls://@UPSTREAM_CLIENTID@.dns.${BASE_DOMAIN}
+        - tls://@SENSEI_UPSTREAM_CLIENTID@.dns.senseizero.es
       cache_optimistic_answer_ttl: 30s
       cache_optimistic_max_age: 12h
       fastest_timeout: 1s
-      # Corto para que, si ovh02 no responde, se pase pronto a Quad9.
+      # Corto para que, si un upstream no responde, se pase pronto al otro.
       upstream_timeout: 3s
       max_goroutines: 300
       ratelimit_subnet_len_ipv4: 24
@@ -257,6 +260,7 @@ spec:
               set -eu
               sed -e "s|@ADMIN_PASSWORD_HASH@|$ADMIN_PASSWORD_HASH|" \
                   -e "s|@UPSTREAM_CLIENTID@|$UPSTREAM_CLIENTID|" \
+                  -e "s|@SENSEI_UPSTREAM_CLIENTID@|$SENSEI_UPSTREAM_CLIENTID|" \
                   /template/AdGuardHome.yaml > /opt/adguardhome/conf/AdGuardHome.yaml
               /opt/adguardhome/AdGuardHome --check-config --no-permcheck \
                 -c /opt/adguardhome/conf/AdGuardHome.yaml -w /opt/adguardhome/work
@@ -271,6 +275,11 @@ spec:
                 secretKeyRef:
                   name: adguard
                   key: UPSTREAM_CLIENTID
+            - name: SENSEI_UPSTREAM_CLIENTID
+              valueFrom:
+                secretKeyRef:
+                  name: adguard
+                  key: SENSEI_UPSTREAM_CLIENTID
           securityContext:
             runAsUser: 1000
             runAsGroup: 1000
@@ -387,8 +396,8 @@ spec:
 ---
 # Deny por defecto. Entra: DNS desde la red de pods, que incluye el svclb del
 # VIP de LAN (hace SNAT); el panel solo desde Home Assistant (port-forward no
-# pasa por aqui). Sale: kube-dns, DNS de arranque (9.9.9.9), DoT (ovh02 y
-# Quad9) y 443 para la lista, solo a internet publico.
+# pasa por aqui). Sale: kube-dns, DNS de arranque (9.9.9.9), DoT (ovh02,
+# Sensei y Quad9) y 443 para la lista, solo a internet publico.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
