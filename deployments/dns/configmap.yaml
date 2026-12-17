@@ -202,7 +202,20 @@ data:
         hosts: false
         rdns: false
         whois: false
-      persistent: []
+      # La instancia de Sensei usa ovh02 de respaldo: sus consultas no se
+      # registran (igual que las de casa alli con el ClientID agonbar).
+      persistent:
+        - name: sensei
+          ids: ["@SENSEI_CLIENT_ID@"]
+          tags: []
+          upstreams: []
+          use_global_settings: true
+          use_global_blocked_services: true
+          filtering_enabled: true
+          parental_enabled: false
+          safebrowsing_enabled: false
+          ignore_querylog: true
+          ignore_statistics: true
     log:
       file: ""
       max_age: 3

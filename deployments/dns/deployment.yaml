@@ -60,6 +60,7 @@ spec:
               set -eu
               sed -e "s|@ADMIN_PASSWORD_HASH@|$ADMIN_PASSWORD_HASH|" \
                   -e "s|@ALLOWED_CLIENTS@|$ALLOWED_CLIENTS|" \
+                  -e "s|@SENSEI_CLIENT_ID@|$SENSEI_CLIENT_ID|" \
                   /template/AdGuardHome.yaml > /opt/adguardhome/conf/AdGuardHome.yaml
               /opt/adguardhome/AdGuardHome --check-config --no-permcheck \
                 -c /opt/adguardhome/conf/AdGuardHome.yaml -w /opt/adguardhome/work
@@ -74,6 +75,11 @@ spec:
                 secretKeyRef:
                   name: adguard
                   key: ALLOWED_CLIENTS
+            - name: SENSEI_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: adguard
+                  key: SENSEI_CLIENT_ID
           securityContext:
             runAsUser: 1000
             runAsGroup: 1000
