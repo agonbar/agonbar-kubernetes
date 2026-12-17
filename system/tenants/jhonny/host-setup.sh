@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # Run once as root on ovh02: ssh ovh02 'bash -s' < host-setup.sh
-# Creates the 10 GiB filesystem behind the `jhonny` StorageClass. Safe to rerun.
+# Another tenant:            ssh ovh02 'bash -s tokkenno' < host-setup.sh
+# Creates the 10 GiB filesystem behind the tenant's StorageClass. Safe to rerun.
 set -euo pipefail
 
-IMG=/var/lib/tenant-jhonny.img
-DIR=/srv/tenant-jhonny
+TENANT="${1:-jhonny}"
+IMG="/var/lib/tenant-$TENANT.img"
+DIR="/srv/tenant-$TENANT"
 SIZE=10G
 
 if [ ! -e "$IMG" ]; then
   fallocate -l "$SIZE" "$IMG"
   chmod 600 "$IMG"
-  mkfs.ext4 -q -m 0 -L tenant-jhonny "$IMG"
+  mkfs.ext4 -q -m 0 -L "${TENANT:0:16}" "$IMG"
 fi
 
 if ! mountpoint -q "$DIR"; then

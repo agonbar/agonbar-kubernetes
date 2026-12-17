@@ -1,0 +1,47 @@
+# Totals for everything the tenant runs at once.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: tokkenno
+  namespace: tokkenno
+spec:
+  hard:
+    requests.cpu: "1"
+    limits.cpu: "1"
+    requests.memory: 2Gi
+    limits.memory: 2Gi
+    # Container layers, logs and emptyDir. Volumes are requests.storage.
+    requests.ephemeral-storage: 4Gi
+    limits.ephemeral-storage: 4Gi
+    requests.storage: 10Gi
+    persistentvolumeclaims: "5"
+    pods: "10"
+    services: "10"
+    services.loadbalancers: "0"
+    services.nodeports: "0"
+    secrets: "30"
+    configmaps: "30"
+    count/ingresses.networking.k8s.io: "10"
+    count/jobs.batch: "20"
+    count/cronjobs.batch: "5"
+    count/deployments.apps: "10"
+    count/replicasets.apps: "60"
+    count/statefulsets.apps: "5"
+---
+# What a container gets when it does not say.
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: tokkenno
+  namespace: tokkenno
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        cpu: 50m
+        memory: 128Mi
+        ephemeral-storage: 256Mi
+      default:
+        cpu: 250m
+        memory: 256Mi
+        ephemeral-storage: 512Mi

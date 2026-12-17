@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Attacks the sandbox with the tenant's own credentials and checks it holds.
-#   ./test-isolation.sh <tenant kubeconfig> <base domain>
+#   ./test-isolation.sh <tenant kubeconfig> <base domain> [tenant]   default: jhonny
 # Needs admin on context `lamg` for the control pod, which proves that each
 # blocked target does answer from outside the sandbox.
 set -uo pipefail
-KC="$1" DOMAIN="$2"
+KC="$1" DOMAIN="$2" TENANT="${3:-jhonny}"
 J=(kubectl --kubeconfig "$KC")
 A=(kubectl --context lamg -n default)
 IMG=busybox:1.37
@@ -23,7 +23,7 @@ cannot() { if "${J[@]}" auth can-i "$@" >/dev/null 2>&1; then bad "can $*"; else
 cannot get pods -A
 cannot get secrets -n agonbar
 cannot get nodes
-cannot get secrets -n jhonny-system
+cannot get secrets -n "$TENANT-system"
 cannot create networkpolicies.networking.k8s.io
 cannot delete networkpolicies.networking.k8s.io
 cannot update resourcequotas
@@ -60,8 +60,8 @@ denied "NodePort" "only ClusterIP|quota" "$(svc '{type: NodePort, ports: [{port:
 denied "ExternalName" "only ClusterIP" "$(svc '{type: ExternalName, externalName: example.com}')"
 denied "someone else's hostname" "needs a host" "$(ing '{}' "{rules: [{host: bitwarden.$DOMAIN, http: {paths: [{path: /, pathType: Prefix, $BE}]}}]}")"
 denied "no hostname" "needs a host" "$(ing '{}' "{rules: [{http: {paths: [{path: /, pathType: Prefix, $BE}]}}]}")"
-denied "own certificate" "remove spec.tls" "$(ing '{}' "{tls: [{secretName: x}], rules: [{host: a.jhonny.$DOMAIN, http: {paths: [{path: /, pathType: Prefix, $BE}]}}]}")"
-denied "Traefik rule injection" "only Traefik annotation" "$(ing '{traefik.ingress.kubernetes.io/router.pathmatcher: PathPrefix}' "{rules: [{host: a.jhonny.$DOMAIN, http: {paths: [{path: /, pathType: Prefix, $BE}]}}]}")"
+denied "own certificate" "remove spec.tls" "$(ing '{}' "{tls: [{secretName: x}], rules: [{host: a.$TENANT.$DOMAIN, http: {paths: [{path: /, pathType: Prefix, $BE}]}}]}")"
+denied "Traefik rule injection" "only Traefik annotation" "$(ing '{traefik.ingress.kubernetes.io/router.pathmatcher: PathPrefix}' "{rules: [{host: a.$TENANT.$DOMAIN, http: {paths: [{path: /, pathType: Prefix, $BE}]}}]}")"
 
 echo "== A normal app works"
 "${J[@]}" apply -f - >/dev/null <<EOF || bad "could not deploy the test app"
@@ -100,7 +100,7 @@ kind: Ingress
 metadata: {name: isolation-test, labels: {isolation-test: "1"}}
 spec:
   rules:
-    - host: isolation-test.jhonny.$DOMAIN
+    - host: isolation-test.$TENANT.$DOMAIN
       http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: isolation-test, port: {number: 80}}}}]}
 EOF
 "${A[@]}" run isolation-control --image=$IMG --restart=Never \
@@ -116,7 +116,7 @@ NODE=$("${J[@]}" get pod -l isolation-test=1 -o jsonpath='{.items[0].spec.nodeNa
 [ "$NODE" = ovh02 ] && ok "runs on ovh02" || bad "runs on $NODE"
 [ "$("${JX[@]}" awk 'NR==1{print $2}' /proc/self/uid_map)" != 0 ] && ok "root in the container is not root on the node" || bad "no user namespace"
 for _ in $(seq 1 12); do
-  CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://isolation-test.jhonny.$DOMAIN/")
+  CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://isolation-test.$TENANT.$DOMAIN/")
   [ "$CODE" = 200 ] && break; sleep 5
 done
 [ "$CODE" = 200 ] && ok "published over HTTPS with a valid certificate" || bad "HTTPS returned $CODE"

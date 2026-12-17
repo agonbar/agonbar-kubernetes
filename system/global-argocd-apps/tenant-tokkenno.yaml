@@ -1,8 +1,5 @@
-# External dev sandbox for `tokkenno`: namespace + scoped RBAC + quota + netpol.
-# Plain directory (no envsubst plugin — no ${BASE_DOMAIN} in here). ArgoCD owns
-# the tenant's INFRA; the workloads the dev deploys inside `tokkenno` are NOT in
-# Git and are left untouched. CreateNamespace=false because namespace.yaml owns
-# the Namespace object.
+# Sandbox for `tokkenno` (system/tenants/tokkenno). ArgoCD owns the limits, not
+# what the tenant deploys inside.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -14,8 +11,10 @@ spec:
     repoURL: 'https://github.com/agonbar/agonbar-kubernetes.git'
     path: system/tenants/tokkenno
     targetRevision: HEAD
+    plugin:
+      name: envsubst-plugin-v1
   destination:
-    namespace: default
+    namespace: tokkenno-system
     name: in-cluster
   syncPolicy:
     automated:

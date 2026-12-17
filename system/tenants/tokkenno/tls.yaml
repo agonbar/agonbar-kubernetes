@@ -1,0 +1,51 @@
+# Wildcard certificate for the tenant's subdomain. Traefik picks certificates by
+# SNI from any Ingress, so the one below covers every host the tenant creates
+# and the private key never enters the `tokkenno` namespace.
+#
+# DNS: `*.tokkenno` has its own A record (scripts/ovh-dns.sh). The zone wildcard
+# is not enough, it stops matching while the ACME TXT record exists.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: tokkenno-wildcard
+  namespace: tokkenno-system
+spec:
+  secretName: tokkenno-wildcard-tls
+  issuerRef:
+    kind: ClusterIssuer
+    name: letsencrypt-dns-ovh
+  dnsNames:
+    - "*.tokkenno.${BASE_DOMAIN}"
+---
+# Only here to load the certificate. The Service has no pods behind it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: tls-holder
+  namespace: tokkenno-system
+spec:
+  ports:
+    - port: 80
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: tls-holder
+  namespace: tokkenno-system
+spec:
+  ingressClassName: traefik
+  tls:
+    - secretName: tokkenno-wildcard-tls
+      hosts:
+        - "*.tokkenno.${BASE_DOMAIN}"
+  rules:
+    - host: tls-holder.tokkenno.${BASE_DOMAIN}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: tls-holder
+                port:
+                  number: 80

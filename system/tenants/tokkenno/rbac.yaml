@@ -1,23 +1,56 @@
-# Access for the external dev `tokkenno`.
+# Identity: X509 client certificate with CN=tokkenno (make-kubeconfig.sh). It
+# cannot be revoked by itself, deleting the RoleBinding cuts the access.
 #
-# Identity = X509 client cert with CN=tokkenno (see README.md). All grants are
-# namespaced to `tokkenno` EXCEPT the tiny cluster-scoped "get my own namespace"
-# helper below, so this user cannot see or touch anything else in the cluster:
-# no `get nodes`, no listing other namespaces, no cluster resources.
+# Not the built-in `admin` role: that one can create NetworkPolicies, which are
+# additive, so the tenant could open its own cage. Also left out on purpose:
+# cert-manager objects, Traefik CRDs, RBAC, daemonsets, pods/proxy and
+# services/proxy.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: tokkenno
+  namespace: tokkenno
+rules:
+  - apiGroups: [""]
+    resources: [pods, services, configmaps, secrets, persistentvolumeclaims, serviceaccounts]
+    verbs: [get, list, watch, create, update, patch, delete, deletecollection]
+  - apiGroups: [""]
+    resources: [pods/exec, pods/attach, pods/portforward]
+    verbs: [get, create]
+  - apiGroups: [""]
+    resources: [pods/log, pods/status, events, endpoints, resourcequotas, limitranges]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, deployments/scale, replicasets, statefulsets, statefulsets/scale]
+    verbs: [get, list, watch, create, update, patch, delete, deletecollection]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: [get, list, watch, create, update, patch, delete, deletecollection]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, list, watch, create, update, patch, delete, deletecollection]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, list, watch]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [get, list, watch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list, watch]
+  - apiGroups: [metrics.k8s.io]
+    resources: [pods]
+    verbs: [get, list]
 ---
-# Full control INSIDE the tokkenno namespace (deployments, services, ingress,
-# secrets, configmaps, SAs, PVCs...). Uses the built-in `admin` ClusterRole via
-# a RoleBinding, so it only applies to this one namespace. RBAC escalation
-# prevention still blocks binding roles more powerful than `admin` itself.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: tokkenno-admin
+  name: tokkenno
   namespace: tokkenno
 roleRef:
   apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: admin
+  kind: Role
+  name: tokkenno
 subjects:
   - apiGroup: rbac.authorization.k8s.io
     kind: User

@@ -1,9 +1,16 @@
+# tokkenno: where the tenant deploys. tokkenno-system: what serves the tenant but
+# the tenant must not see or edit (wildcard key, volume provisioner).
 apiVersion: v1
 kind: Namespace
 metadata:
   name: tokkenno
   labels:
-    # Marks this as an externally-owned tenant sandbox. The NetworkPolicies and
-    # RBAC below scope everything to this label / name.
     tenant: tokkenno
-    kubernetes.io/metadata.name: tokkenno
+    # No privileged pods, hostPath, hostNetwork, hostPID or hostPort.
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/enforce-version: latest
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tokkenno-system
