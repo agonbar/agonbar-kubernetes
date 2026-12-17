@@ -1,0 +1,439 @@
+# AdGuard Home de aya. Sustituye al Pi-hole (pihole-ha) en el VIP de
+# kube-vip-aya 192.168.1.26:53, el DNS1 que reparte el DHCP del router.
+# Capa ligera: cache y solo AdGuard DNS filter. El filtrado pesado lo hace
+# ovh02 (deployments/dns), al que se sube por DoT con el ClientID de aya.
+#
+# La config es codigo: el initContainer la renderiza en cada arranque con el
+# Secret adguard (adguard-sealedsecret.yaml, lo genera
+# ~/dotfiles/scripts/homelab/aya-adguard-secrets.sh). Lo que se cambie en la
+# UI se pierde al reiniciar.
+#
+# ratelimit a 0: el svclb hace SNAT y toda la LAN llega con la misma IP
+# (10.42.x del pod svclb), un limite por IP cortaria a toda la casa.
+# .lan responde NXDOMAIN aqui, como hacia el Pi-hole (domain local=true).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: adguard-config
+  namespace: aya
+data:
+  AdGuardHome.yaml: |
+    http:
+      doh:
+        routes: []
+        insecure_enabled: false
+      pprof:
+        port: 6060
+        enabled: false
+      address: 0.0.0.0:3000
+      session_ttl: 30d
+    users:
+      - name: admin
+        password: "@ADMIN_PASSWORD_HASH@"
+    auth_attempts: 5
+    block_auth_min: 15
+    http_proxy: ""
+    language: ""
+    theme: auto
+    dns:
+      edns_client_subnet:
+        custom_ip: ""
+        enabled: false
+        use_custom: false
+      pending_requests:
+        enabled: true
+      ipset_file: ""
+      upstream_dns_file: ""
+      upstream_mode: load_balance
+      bind_hosts:
+        - 0.0.0.0
+      ratelimit_whitelist: []
+      dns64_prefixes: []
+      private_networks: []
+      trusted_proxies: []
+      allowed_clients: []
+      blocked_hosts:
+        - version.bind
+        - id.server
+        - hostname.bind
+      bogus_nxdomain: []
+      bootstrap_dns:
+        - 9.9.9.9
+        - 149.112.112.112
+      disallowed_clients: []
+      fallback_dns:
+        - tls://dns.quad9.net
+      ipset: []
+      local_ptr_upstreams: []
+      upstream_dns:
+        - tls://@UPSTREAM_CLIENTID@.dns.${BASE_DOMAIN}
+      cache_optimistic_answer_ttl: 30s
+      cache_optimistic_max_age: 12h
+      fastest_timeout: 1s
+      # Corto para que, si ovh02 no responde, se pase pronto a Quad9.
+      upstream_timeout: 3s
+      max_goroutines: 300
+      ratelimit_subnet_len_ipv4: 24
+      ratelimit_subnet_len_ipv6: 56
+      cache_ttl_max: 0
+      cache_ttl_min: 0
+      cache_size: 4194304
+      ratelimit: 0
+      port: 5354
+      aaaa_disabled: false
+      anonymize_client_ip: false
+      bootstrap_prefer_ipv6: false
+      cache_enabled: true
+      cache_optimistic: false
+      enable_dnssec: true
+      handle_ddr: false
+      hostsfile_enabled: false
+      refuse_any: true
+      serve_http3: false
+      serve_plain_dns: true
+      use_dns64: false
+      use_http3_upstreams: false
+      use_private_ptr_resolvers: false
+    tls:
+      enabled: false
+      server_name: ""
+      force_https: false
+      port_https: 0
+      port_dns_over_tls: 0
+      port_dns_over_quic: 0
+      port_dnscrypt: 0
+      dnscrypt_config_file: ""
+      certificate_chain: ""
+      private_key: ""
+      certificate_path: ""
+      private_key_path: ""
+      strict_sni_check: false
+    querylog:
+      dir_path: ""
+      ignored: []
+      interval: 168h
+      size_memory: 1000
+      enabled: true
+      file_enabled: true
+      ignored_enabled: false
+    statistics:
+      dir_path: ""
+      ignored: []
+      interval: 720h
+      enabled: true
+      ignored_enabled: false
+    filters:
+      - enabled: true
+        url: https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt
+        name: AdGuard DNS filter
+        id: 1
+    whitelist_filters: []
+    user_rules:
+      - '||lan^$dnsrewrite=NXDOMAIN'
+    dhcp:
+      dhcpv4:
+        gateway_ip: ""
+        range_start: ""
+        range_end: ""
+        subnet_mask: ""
+        options: []
+        icmp_timeout_msec: 1000
+        lease_duration: 86400
+      dhcpv6:
+        range_start: ""
+        lease_duration: 86400
+        ra_slaac_only: false
+        ra_allow_slaac: false
+      interface_name: ""
+      local_domain_name: lan
+      enabled: false
+    filtering:
+      blocking_ipv4: ""
+      blocking_ipv6: ""
+      blocked_services:
+        schedule:
+          time_zone: Local
+        ids: []
+      protection_disabled_until: null
+      safe_search:
+        enabled: false
+        bing: true
+        duckduckgo: true
+        ecosia: true
+        google: true
+        pixabay: true
+        yandex: true
+        youtube: true
+      blocking_mode: default
+      parental_block_host: family-block.dns.adguard.com
+      safebrowsing_block_host: standard-block.dns.adguard.com
+      # El Pi-hole no tenia registros locales ni CNAMEs: nada que migrar aqui.
+      rewrites: []
+      safe_fs_patterns:
+        - /opt/adguardhome/work/userfilters/*
+      max_http_size: 256MB
+      safebrowsing_cache_size: 1048576
+      safesearch_cache_size: 1048576
+      parental_cache_size: 1048576
+      cache_time: 30
+      filters_update_interval: 24
+      blocked_response_ttl: 10
+      filtering_enabled: true
+      rewrites_enabled: true
+      parental_enabled: false
+      safebrowsing_enabled: false
+      protection_enabled: true
+    clients:
+      runtime_sources:
+        arp: false
+        dhcp: false
+        hosts: false
+        rdns: false
+        whois: false
+      persistent: []
+    log:
+      file: ""
+      max_age: 3
+      max_backups: 0
+      max_size: 100
+      compress: false
+      enabled: true
+      local_time: false
+      verbose: false
+    os:
+      group: ""
+      user: ""
+      rlimit_nofile: 0
+    schema_version: 35
+---
+# Sin volumen persistente, como el Pi-hole: querylog, estadisticas y la lista
+# se pierden al reiniciar y la lista se vuelve a bajar.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: adguard
+  namespace: aya
+  labels:
+    app: adguard
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: adguard
+  template:
+    metadata:
+      labels:
+        app: adguard
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        svccontroller.k3s.cattle.io/lbpool: aya
+      tolerations:
+        - {key: dedicated, operator: Equal, value: media, effect: NoSchedule}
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+        - name: work
+          emptyDir: {}
+        - name: conf
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        - name: template
+          configMap:
+            name: adguard-config
+      initContainers:
+        # Renderiza la config desde ConfigMap + Secret y la valida con el propio
+        # binario: si no es valida, el pod no arranca.
+        - name: render-config
+          image: adguard/adguardhome:v1.0.2@sha256:bf07bd1fcdc47c4b5878897442d77ff8ed103de9cbe65c6b1d868829bf86d152
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              sed -e "s|@ADMIN_PASSWORD_HASH@|$ADMIN_PASSWORD_HASH|" \
+                  -e "s|@UPSTREAM_CLIENTID@|$UPSTREAM_CLIENTID|" \
+                  /template/AdGuardHome.yaml > /opt/adguardhome/conf/AdGuardHome.yaml
+              /opt/adguardhome/AdGuardHome --check-config --no-permcheck \
+                -c /opt/adguardhome/conf/AdGuardHome.yaml -w /opt/adguardhome/work
+          env:
+            - name: ADMIN_PASSWORD_HASH
+              valueFrom:
+                secretKeyRef:
+                  name: adguard
+                  key: ADMIN_PASSWORD_HASH
+            - name: UPSTREAM_CLIENTID
+              valueFrom:
+                secretKeyRef:
+                  name: adguard
+                  key: UPSTREAM_CLIENTID
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            # El binario lleva la file capability net_bind_service; sin ella en
+            # el bounding set, exec falla con EPERM. Los puertos son altos.
+            capabilities:
+              drop: ["ALL"]
+              add: ["NET_BIND_SERVICE"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          volumeMounts:
+            - name: template
+              mountPath: /template
+            - name: conf
+              mountPath: /opt/adguardhome/conf
+            - name: work
+              mountPath: /opt/adguardhome/work
+      containers:
+        - name: adguard
+          image: adguard/adguardhome:v1.0.2@sha256:bf07bd1fcdc47c4b5878897442d77ff8ed103de9cbe65c6b1d868829bf86d152
+          args:
+            - --no-check-update
+            - --no-permcheck
+            - -c
+            - /opt/adguardhome/conf/AdGuardHome.yaml
+            - -w
+            - /opt/adguardhome/work
+          env:
+            - name: TZ
+              value: Europe/Madrid
+          ports:
+            - name: dns-udp
+              containerPort: 5354
+              protocol: UDP
+            - name: dns-tcp
+              containerPort: 5354
+              protocol: TCP
+            # Panel web y API, para la integracion de Home Assistant.
+            - name: http
+              containerPort: 3000
+          startupProbe:
+            tcpSocket:
+              port: 3000
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            tcpSocket:
+              port: 5354
+            periodSeconds: 30
+            failureThreshold: 4
+          readinessProbe:
+            tcpSocket:
+              port: 5354
+            periodSeconds: 10
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+              add: ["NET_BIND_SERVICE"]
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: conf
+              mountPath: /opt/adguardhome/conf
+            - name: work
+              mountPath: /opt/adguardhome/work
+            - name: tmp
+              mountPath: /tmp
+---
+# Mismo Service que el Pi-hole, con su nombre: el svclb y el VIP 192.168.1.26
+# no cambian, solo el selector. HA llega por pihole-ha.aya.svc.cluster.local:1080.
+# Vuelta atras: git revert.
+apiVersion: v1
+kind: Service
+metadata:
+  name: pihole-ha
+  namespace: aya
+  labels:
+    svccontroller.k3s.cattle.io/lbpool: aya
+  annotations:
+    # svclb pods must also run on work-vm-00 so the kube-vip-aya VIP works there.
+    svccontroller.k3s.cattle.io/tolerations: '[{"key":"dedicated","operator":"Equal","value":"media","effect":"NoSchedule"}]'
+spec:
+  type: LoadBalancer
+  ports:
+    - name: dns-tcp
+      protocol: TCP
+      port: 53
+      targetPort: 5354
+    - name: dns-udp
+      protocol: UDP
+      port: 53
+      targetPort: 5354
+    - name: http
+      protocol: TCP
+      port: 1080
+      targetPort: 3000
+  selector:
+    app: adguard
+---
+# Deny por defecto. Entra: DNS desde la red de pods, que incluye el svclb del
+# VIP de LAN (hace SNAT); el panel solo desde Home Assistant (port-forward no
+# pasa por aqui). Sale: kube-dns, DNS de arranque (9.9.9.9), DoT (ovh02 y
+# Quad9) y 443 para la lista, solo a internet publico.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: adguard
+  namespace: aya
+spec:
+  podSelector:
+    matchLabels:
+      app: adguard
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - ipBlock:
+            cidr: 10.42.0.0/16
+      ports:
+        - {port: 5354, protocol: UDP}
+        - {port: 5354, protocol: TCP}
+    - from:
+        - podSelector:
+            matchLabels:
+              app: homeassistant
+      ports:
+        - {port: 3000, protocol: TCP}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 169.254.0.0/16
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+        - {port: 853, protocol: TCP}
+        - {port: 443, protocol: TCP}
