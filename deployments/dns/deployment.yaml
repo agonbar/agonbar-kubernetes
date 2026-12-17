@@ -1,8 +1,8 @@
-# Resolvedor DNS publico para mis redes: AdGuard Home (filtrado y DoT/DoQ/DoH) con
+# Resolvedor DNS publico para mis redes: AdGuard Home (filtrado, DoT y DoH) con
 # un Unbound recursivo al lado, en el mismo pod, que solo escucha en 127.0.0.1.
 #
-# Fijado a ovh02 porque es el nodo con IP publica (80.241.214.254): DoT y DoQ
-# salen por hostPort 853 de ese nodo. Recreate porque dos pods no pueden tener
+# Fijado a ovh02 porque es el nodo con IP publica (80.241.214.254): DoT
+# sale por hostPort 853 de ese nodo. Recreate porque dos pods no pueden tener
 # el mismo hostPort.
 apiVersion: apps/v1
 kind: Deployment
@@ -122,10 +122,6 @@ spec:
               containerPort: 8853
               hostPort: 853
               protocol: TCP
-            - name: doq
-              containerPort: 8853
-              hostPort: 853
-              protocol: UDP
           startupProbe:
             tcpSocket:
               port: 3000

@@ -1,4 +1,4 @@
-# Deny por defecto. Entra: DoT/DoQ (8853, publicado como 853 en ovh02) desde
+# Deny por defecto. Entra: DoT (8853, publicado como 853 en ovh02) desde
 # cualquier sitio, y el puerto HTTP de AdGuard (DoH y panel) solo desde traefik.
 # El panel se usa con kubectl port-forward, que no pasa por aqui.
 # Sale: DNS a internet (recursion de Unbound y bootstrap), 853 (fallback Quad9),
@@ -19,7 +19,6 @@ spec:
             cidr: 0.0.0.0/0
       ports:
         - {port: 8853, protocol: TCP}
-        - {port: 8853, protocol: UDP}
     - from:
         - namespaceSelector:
             matchLabels:

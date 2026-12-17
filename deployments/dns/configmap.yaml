@@ -4,8 +4,10 @@
 # ClientIDs del Secret adguard, asi que lo que se cambie en la UI se pierde al
 # reiniciar. Es intencionado.
 #
-# Acceso: sin DNS en claro (serve_plain_dns: false). DoT y DoQ en 8853, que el
-# Deployment publica como 853 en ovh02; DoH sin cifrar en 3000 detras de traefik
+# Acceso: sin DNS en claro (serve_plain_dns: false). DoT en 8853, que el
+# Deployment publica como 853 en ovh02; sin DoQ porque la red de pods de ovh02
+# tiene MTU 1230 y el primer paquete QUIC (unos 1280 bytes, sin fragmentar) no
+# cabe; DoH sin cifrar en 3000 detras de traefik
 # (ingress.yaml). allowed_clients lleva ClientIDs, asi que solo responde a quien
 # venga con uno de ellos en el SNI o en la ruta /dns-query/<clientid>.
 #
@@ -104,7 +106,7 @@ data:
       force_https: false
       port_https: 0
       port_dns_over_tls: 8853
-      port_dns_over_quic: 8853
+      port_dns_over_quic: 0
       port_dnscrypt: 0
       dnscrypt_config_file: ""
       certificate_chain: ""
@@ -259,7 +261,8 @@ data:
       hide-identity: yes
       hide-version: yes
 
-      edns-buffer-size: 1232
+      # 1200 y no 1232: la red de pods de ovh02 tiene MTU 1230.
+      edns-buffer-size: 1200
       prefetch: yes
       prefetch-key: yes
       serve-expired: yes
