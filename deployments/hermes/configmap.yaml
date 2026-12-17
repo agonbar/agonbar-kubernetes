@@ -445,6 +445,10 @@ data:
         "disk_none": "notice",      # torrents SSD low and nothing safe to delete
         "health": "notice",         # only once unhealthy for 12 h without a break (WAIT)
         "subs": "notice",
+        "ran_out_pack": "auto",     # one-season show with no release left: choose the refused whole-series pack (series_pack)
+        "pack_extract": "auto",     # a download of such a show holds empty episodes: import them by number, lengths fit
+        "pack_extract_check": "ask",  # same, but a length or score check failed
+        "no_source": "notice",      # one-season show with no release left and no pack with seeds
     }
 
     SUPERSEDE = {"paused", "held_lang_ok", "held_lang_wrong", "pack_ok", "pack_better", "wrongseries", "redundant", "stalled_partial", "disk"}
@@ -466,6 +470,8 @@ data:
              {"path", "slot_id", "mode"} <= set(i) <= {"path", "slot_id", "mode", "replace"} and i["mode"] == "copy"
              and isinstance(i.get("replace", False), bool) for i in b["items"])),
         ("holyarrs", "PUT", re.compile(r"^/api/v1/episodes/\d+$"), lambda b: b == {"keep_up_to_date": False}),
+        ("holyarrs", "POST", re.compile(r"^/api/v1/releases/\d+/choose$"),
+         lambda b: isinstance(b, dict) and set(b) == {"force", "slot_id"} and b["force"] is True and isinstance(b["slot_id"], int)),
         ("qbit", "POST", re.compile(r"^/api/v2/torrents/delete$"),
          lambda b: isinstance(b, dict) and set(b) == {"hash"} and re.fullmatch(r"[0-9a-f]{40}", b["hash"] or "")),
     ]
@@ -720,6 +726,50 @@ data:
         return named[min(hit)]
 
 
+    # Whole-series packs HolyArrs cannot read. With no episode number in the name
+    # ("[kmplx] Regalia: The Three Sacred Stars (BD 1080p ...)", "Trickster 01-24") its
+    # parser takes the name for a movie and the group for part of the title, and refuses
+    # the release as matching no title (match.none). Only single-episode releases are left,
+    # and old ones have no seeds. Same in HolyArrs 1.3.32 and 1.4.5.
+    PACK_MIN_SEEDS = 3
+    PACK_EP_GB = (0.1, 3.05)   # a pack's size per episode of the season: min, max
+    PACK_CACHE_S = 6 * 3600    # a title's releases are read again after this long
+
+
+    def title_names(t):
+        """The title's name and other names, normalized; non-Latin ones normalize to nothing."""
+        return {n for n in (norm(x) for x in [t["name"], *(t.get("other_names") or [])]) if len(n) >= 4}
+
+
+    def series_pack(t, n_eps, skip, cache):
+        """The refused whole-series pack with most seeders for a one-season show, or None.
+        Its name without [tags] starts with one of the title's names; it names no other
+        season, OVA or movie, and no dub without the original audio; its size fits n_eps
+        episodes; the show has not failed with it before (skip: release names). Cached."""
+        c = cache.get(f"pack:t{t['id']}")
+        if c and time.time() - c["at"] < PACK_CACHE_S and c.get("skip") == sorted(skip):
+            return c["rel"]
+        names, best, off, total = title_names(t), None, 0, 1
+        while off < total:
+            r = get(f"/api/v1/titles/{t['id']}/releases?limit=100&offset={off}")
+            total, off = r["total"], off + 100
+            for x in r["releases"]:
+                bare = norm(re.sub(r"\[[^\]]*\]", " ", x["name"]))
+                full = norm(x["name"])
+                if (not any(y.get("code") == "match.none" for y in x.get("reasons") or [])
+                        or not any(bare == n or bare.startswith(n + " ") for n in names)
+                        or x.get("protocol") != "torrent" or (x.get("seeders") or 0) < PACK_MIN_SEEDS
+                        or not PACK_EP_GB[0] * n_eps <= (x.get("size") or 0) / 1e9 <= PACK_EP_GB[1] * n_eps
+                        or re.search(r"\b(ova|oad|movie|gekijouban|s0*[2-9]|season [2-9])\b", full) and not re.search(r"\btv\b", full)
+                        or re.search(r"\bdub(bed)?\b", full) and "dual" not in full
+                        or x["name"] in skip):
+                    continue
+                if best is None or x["seeders"] > best["seeders"]:
+                    best = {k: x[k] for k in ("id", "name", "size", "seeders")}
+        cache[f"pack:t{t['id']}"] = {"at": time.time(), "rel": best, "skip": sorted(skip)}
+        return best
+
+
     def call(method, path, body=None, kind="holyarrs"):
         return {"kind": kind, "method": method, "path": path, "body": body}
 
@@ -894,9 +944,91 @@ data:
             if d["phase"] not in ("done", "failed") and d.get("title_id"):
                 pending.setdefault(d["title_id"], set()).update(seasons(d))
 
+        # 1a. One-season shows HolyArrs ran out of releases for (series_pack says why).
+        # While a download of the show runs, wait. Once a download of the show holds
+        # several files, import every empty episode it has by number (durations checked).
+        # Otherwise choose the best refused whole-series pack, forced, for one episode:
+        # HolyArrs imports that one and the next scan imports the rest from the download.
+        # A pack that did not fit one slot ("No file matched") goes the same way.
+        stuck, handled = {}, set()
+        for it in nd:
+            did = it.get("download_id")
+            if it.get("kind") == "show" and it.get("episode") and (it.get("why") == "ran_out" or (
+                    it["reason"].startswith("No file in the download matched") and did in raw
+                    and len(videos(raw[did])) > len(it.get("pack") or [1]))):
+                stuck.setdefault(it["title_id"], []).append(it)
+        for tid, items in stuck.items():
+            ss = [s for s in seasons_of(tid) if s["number"]]
+            if len(ss) != 1:
+                continue  # a pack's episode numbers would not say which season
+            season, version = ss[0]["number"], items[0]["version"]
+            dls = [d for d in mine if d.get("title_id") == tid]
+            if any(d["id"] and d["phase"] not in ("done", "failed", "needs_a_decision") for d in dls):  # id 0: a torrent left over, not a download
+                handled.update(it["slot_id"] for it in items)
+                continue
+            empty = {}  # episode number -> slot id
+            for e in get(f"/api/v1/titles/{tid}/episodes?season={season}")["episodes"]:
+                for sl in e.get("slots") or []:
+                    if sl.get("version") == version and not sl.get("file_id") and sl.get("state") not in IMPORTED | {"not_out_yet"}:
+                        empty[e["episode"]] = sl["id"]
+            label = {sid: f"S{season:02d}E{n:02d}" for n, sid in empty.items()}
+            show = show_of(items[0])
+            found = False
+            for d in sorted((d for d in dls if d["phase"] in ("done", "needs_a_decision") and d["id"] in raw), key=lambda d: -(d.get("size") or 0)):
+                by_ep = {}
+                for path, base, _ in videos(raw[d["id"]]):
+                    e = ep_of(base)
+                    if e and e[0] in (None, season):
+                        by_ep.setdefault(e[1], []).append(path)
+                if len(by_ep) < 2:
+                    continue
+                mapping = [{"path": by_ep[n][0], "slot_id": sid, "mode": "copy"} for n, sid in sorted(empty.items()) if len(by_ep.get(n, [])) == 1]
+                if not mapping:
+                    continue
+                item = {"title_id": tid, "release_name": d["name"], "version": version,
+                        "pack": [{"label": label[m["slot_id"]], "slot_id": m["slot_id"]} for m in mapping]}
+                try:
+                    bad, _ = pack_problems(item, mapping, d.get("size"))
+                except Exception as e:
+                    bad = [f"no pude comprobarlo: {str(e)[:80]}"]
+                if not mapping:
+                    continue
+                got = eps([label[m["slot_id"]] for m in mapping])
+                out[f"packx:dl{d['id']}"] = {
+                    "type": "pack_extract_check" if bad else "pack_extract", "show": show, "ep": got, "why": d["name"][:70],
+                    "title_id": tid, "slots": sorted(m["slot_id"] for m in mapping),
+                    "text": f"{show}: faltan {len(empty)} episodios y «{d['name']}» trae {len(mapping)} ({got})."
+                            + (" No lo importo solo: " + "; ".join(bad[:3]) + "." if bad else ""),
+                    "options": [{"label": f"importar {len(mapping)} ficheros de la descarga por número de episodio",
+                                 "calls": [call("POST", "/api/v1/manual-import", {"items": mapping})]}]}
+                found = True
+                break
+            ran_out = [it for it in items if it.get("why") == "ran_out"]
+            if found or ran_out:
+                handled.update(it["slot_id"] for it in items)
+            if found or not ran_out:
+                continue
+            skip = [d["name"] for d in dls if d["phase"] == "failed"]
+            rel = series_pack(get(f"/api/v1/titles/{tid}"), ss[0]["episodes"], skip, probes)
+            missing = eps([label.get(it["slot_id"]) or it["episode"]["label"] for it in ran_out] if not empty else list(label.values()))
+            if rel:
+                out[f"ranout:t{tid}"] = {
+                    "type": "ran_out_pack", "show": show, "ep": missing, "why": rel["name"][:70], "title_id": tid,
+                    "text": f"{show}: faltan {len(empty)} episodios ({missing}) y HolyArrs no tiene releases que valgan. "
+                            f"Rechaza el pack «{rel['name']}» ({gb(rel['size'])}, {rel['seeders']} semillas) porque no entiende el nombre.",
+                    "options": [{"label": f"bajar ese pack ({gb(rel['size'])}) e importar de él los episodios que faltan",
+                                 "calls": [call("POST", f"/api/v1/releases/{rel['id']}/choose", {"force": True, "slot_id": ran_out[0]["slot_id"]})]}]}
+            else:
+                out[f"ranout:t{tid}"] = {
+                    "type": "no_source", "show": show, "ep": missing, "title_id": tid,
+                    "text": f"{show}: sin fuente para {missing}. HolyArrs no tiene releases que valgan y no hay pack de la serie con {PACK_MIN_SEEDS} semillas o más.",
+                    "options": []}
+
         # 1. Needs a decision, one case per download (or per slot without one).
         seen = set()
         for it in nd:
+            if it["slot_id"] in handled:
+                continue
             did = it.get("download_id")
             key = f"nd:dl{did}" if did else f"nd:slot{it['slot_id']}"
             if key in seen:
@@ -1044,7 +1176,7 @@ data:
             usage = ", ".join(f"{gb(v)} {k}" for k, v in sorted(use.items(), key=lambda x: -x[1]))
             head = f"SSD de torrents con {gb(free)} libres (aviso por debajo de {DISK_MIN_FREE_GB:g} GB). Ocupan: {usage}"
             done = sorted((tors[h] for h, d in owner.items() if d["phase"] == "done" and h in tors and tors[h]["progress"] >= 1
-                           and imported(d)), key=lambda t: -t["size"])
+                           and imported(d) and d.get("title_id") not in stuck), key=lambda t: -t["size"])  # stuck: 1a may still import from it
             cand = []
             for t in done:
                 if free + freed >= target or len(cand) >= DISK_MAX_LIST:
@@ -1276,6 +1408,8 @@ data:
         "wrongseries": "era de «{why}», busco otra versión",
         "wrongseries_dl": "bajaba «{why}», busco otra versión",
         "redundant": "descarga sobrante borrada ({why})",
+        "ran_out_pack": "sin releases que valgan, bajo el pack «{why}»",
+        "pack_extract": "importados del pack «{why}»",
     }
 
 
