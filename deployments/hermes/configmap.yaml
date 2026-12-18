@@ -449,6 +449,7 @@ data:
         "pack_extract": "auto",     # a download of such a show holds empty episodes: import them by number, lengths fit
         "pack_extract_check": "ask",  # same, but a length or score check failed
         "no_source": "notice",      # one-season show with no release left and no pack with seeds
+        "pack_top": "auto",         # the pack ran_out_pack chose waits in qBittorrent's queue: put it first
         "dead_torrents": "auto",    # torrents at 0 % for a day with no live download: delete (frees qBittorrent active slots)
     }
 
@@ -474,6 +475,8 @@ data:
         ("holyarrs", "POST", re.compile(r"^/api/v1/releases/\d+/choose$"),
          lambda b: isinstance(b, dict) and set(b) == {"force", "slot_id"} and b["force"] is True and isinstance(b["slot_id"], int)),
         ("qbit", "POST", re.compile(r"^/api/v2/torrents/delete$"),
+         lambda b: isinstance(b, dict) and set(b) == {"hash"} and re.fullmatch(r"[0-9a-f]{40}", b["hash"] or "")),
+        ("qbit", "POST", re.compile(r"^/api/v2/torrents/topPrio$"),
          lambda b: isinstance(b, dict) and set(b) == {"hash"} and re.fullmatch(r"[0-9a-f]{40}", b["hash"] or "")),
         ("qbit", "POST", re.compile(r"^/api/v2/torrents/delete$"),
          lambda b: isinstance(b, dict) and set(b) == {"hash", "dead"} and b["dead"] is True and re.fullmatch(r"[0-9a-f]{40}", b["hash"] or "")),
@@ -976,6 +979,16 @@ data:
             dls = [d for d in mine if d.get("title_id") == tid]
             if any(d["id"] and d["phase"] not in ("done", "failed", "needs_a_decision") for d in dls):  # id 0: a torrent left over, not a download
                 handled.update(it["slot_id"] for it in items)
+                # The pack this steward chose waits behind single episodes, most of them dead:
+                # it goes to the head of qBittorrent's queue.
+                rel = (probes.get(f"pack:t{tid}") or {}).get("rel") or {}
+                for d in dls:
+                    if d["id"] and d["phase"] == "waiting" and d.get("hash") and d["name"] == rel.get("name"):
+                        out[f"packtop:dl{d['id']}"] = {
+                            "type": "pack_top", "show": show_of(items[0]), "ep": "", "why": d["name"][:70],
+                            "text": f"{show_of(items[0])}: el pack «{d['name']}» espera en la cola de qBittorrent",
+                            "options": [{"label": "ponerlo el primero de la cola",
+                                         "calls": [call("POST", "/api/v2/torrents/topPrio", {"hash": d["hash"].lower()}, "qbit")]}]}
                 continue
             empty = {}  # episode number -> slot id
             for e in get(f"/api/v1/titles/{tid}/episodes?season={season}")["episodes"]:
@@ -1326,6 +1339,10 @@ data:
                 if not d or d["phase"] != c["expect"]:
                     results.append({"call": c, "status": "saltado", "body": f"ya no está {c['expect']}"})
                     continue
+            if c["kind"] == "qbit" and c["path"] == "/api/v2/torrents/topPrio":
+                status = qb.post("/api/v2/torrents/topPrio", {"hashes": c["body"]["hash"]})
+                results.append({"call": c, "status": status, "body": c["body"]["hash"]})
+                continue
             if c["kind"] == "qbit" and c["body"].get("dead"):
                 h = c["body"]["hash"]
                 t = qb.get("/api/v2/torrents/info?hashes=" + h)
@@ -1449,6 +1466,7 @@ data:
         "ran_out_pack": "sin releases que valgan, bajo el pack «{why}»",
         "pack_extract": "importados del pack «{why}»",
         "dead_torrents": "borrados {why}",
+        "pack_top": "pack «{why}» el primero de la cola",
     }
 
 
