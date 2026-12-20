@@ -944,7 +944,7 @@ data:
         probes = {} if probes is None else probes
         out = {}
         view = get("/api/v1/downloads/view")["downloads"]
-        raw = {d["ID"]: d for d in get("/api/v1/downloads")["downloads"]}
+        raw = {d["ID"]: d for d in get("/api/v1/downloads?limit=1000")["downloads"]}
         mine = [d for d in view if not d.get("outside")]
         vby = {d["id"]: d for d in mine}
         nd = get("/api/v1/needs-decision")["items"]
