@@ -410,6 +410,8 @@ data:
     # Quiet time per case type before the scan acts or tells: since the last progress
     # for a stall, since first seen for the rest. A case that goes away restarts it.
     WAIT = {"stalled_partial": DAY, "held_retry": DAY, "health": 12 * 3600}
+    RAN_OUT_DAYS = 7          # a ran-out episode or movie is searched again once a day; after this long it stops looking
+    RAN_OUT_KEEP_S = 3 * DAY  # a slot out of ran_out this long (found a release) starts its clock again
     DIGEST_HOUR = 9           # the daily summary, Europe/Madrid
     DISK_MAX_LIST = 20
     VIDEO = (".mkv", ".mp4", ".avi", ".m4v", ".ts", ".webm")
@@ -449,7 +451,9 @@ data:
         "ran_out_pack": "auto",     # one-season show with no release left: choose the refused whole-series pack (series_pack)
         "pack_extract": "auto",     # a download of such a show holds empty episodes: import them by number, lengths fit
         "pack_extract_check": "ask",  # same, but a length or score check failed
-        "no_source": "notice",      # one-season show with no release left and no pack with seeds
+        "season_pack": "auto",      # 2+ episodes of one season ran out, show of several seasons: choose the refused season pack (season_pack)
+        "ran_out_retry": "auto",    # ran out and no pack: search again, once a day
+        "ran_out_stop": "auto",     # still ran out after RAN_OUT_DAYS: stop looking (that episode, or the movie's Version)
         "pack_top": "auto",         # the pack ran_out_pack chose waits in qBittorrent's queue: put it first
         "dead_torrents": "auto",    # torrents at 0 % for a day with no live download: delete (frees qBittorrent active slots)
     }
@@ -464,6 +468,7 @@ data:
     ALLOW = [
         ("holyarrs", "POST", re.compile(r"^/api/v1/needs-decision/\d+/decide$"),
          lambda b: isinstance(b, dict) and b.get("action") == "turn_down" and set(b) <= {"action", "pack"}),
+        ("holyarrs", "POST", re.compile(r"^/api/v1/needs-decision/\d+/decide$"), lambda b: b in ({"action": "search"}, {"action": "stop"})),
         ("holyarrs", "POST", re.compile(r"^/api/v1/downloads/\d+/mark-failed$"), lambda b: b is None),
         ("holyarrs", "POST", re.compile(r"^/api/v1/downloads/\d+/resume$"), lambda b: b is None),
         ("holyarrs", "POST", re.compile(r"^/api/v1/downloads/\d+/remove$"),
@@ -778,6 +783,35 @@ data:
         return best
 
 
+    def season_pack(tid, season, slot_id, skip, cache):
+        """The refused season pack with most seeders for one season of a show, or None.
+        An episode search refuses a season pack at match (match.season_pack) and judges
+        nothing past it, so the checks are here: no other failed reason, it holds that
+        season, torrent, PACK_MIN_SEEDS, 1080p or more, size fits its episodes, no dub
+        without the original audio, not failed before (skip: release names). Cached."""
+        c = cache.get(f"spack:t{tid}s{season}")
+        if c and time.time() - c["at"] < PACK_CACHE_S and c.get("skip") == sorted(skip):
+            return c["rel"]
+        best = None
+        for x in get(f"/api/v1/titles/{tid}/releases?slot_id={slot_id}&limit=500")["releases"]:
+            reasons = x.get("reasons") or []
+            held = next((y.get("text") or "" for y in reasons if y.get("code") == "match.episode"), "")
+            m = re.search(r"holds (\d+) episodes of season (\d+)$", held)
+            full = norm(x["name"])
+            if (not m or int(m.group(2)) != season
+                    or {y.get("code") for y in reasons if y.get("effect") == "fail"} != {"match.season_pack"}
+                    or x.get("protocol") != "torrent" or (x.get("seeders") or 0) < PACK_MIN_SEEDS
+                    or ((x.get("read") or {}).get("resolution") or 0) < 1080
+                    or not PACK_EP_GB[0] * int(m.group(1)) <= (x.get("size") or 0) / 1e9 <= PACK_EP_GB[1] * int(m.group(1))
+                    or re.search(r"\bdub(bed)?\b", full) and "dual" not in full
+                    or x["name"] in skip):
+                continue
+            if best is None or x["seeders"] > best["seeders"]:
+                best = {k: x[k] for k in ("id", "name", "size", "seeders")}
+        cache[f"spack:t{tid}s{season}"] = {"at": time.time(), "rel": best, "skip": sorted(skip)}
+        return best
+
+
     DEAD_STATES = {"stalledDL", "metaDL"}
 
 
@@ -959,10 +993,12 @@ data:
         return f"sustituye {len(better)} ficheros que puntúan menos ({better[0][0]}: {better[0][1]} -> {better[0][2]})"
 
 
-    def cases(qb, probes=None, swaps=None):
+    def cases(qb, probes=None, swaps=None, ranout=None):
         """Every current case: key -> {type, text, options:[{label, calls}]}.
-        `probes` caches the audio-language checks per file across runs."""
+        `probes` caches the audio-language checks per file across runs; `ranout` keeps
+        per ran-out slot since when, how many searches again and the last one."""
         probes = {} if probes is None else probes
+        ranout = {} if ranout is None else ranout
         out = {}
         view = get("/api/v1/downloads/view")["downloads"]
         # limit 500 is the API maximum; a larger one falls back to its default of 50
@@ -1065,10 +1101,59 @@ data:
                     "options": [{"label": f"bajar ese pack ({gb(rel['size'])}) e importar de él los episodios que faltan",
                                  "calls": [call("POST", f"/api/v1/releases/{rel['id']}/choose", {"force": True, "slot_id": ran_out[0]["slot_id"]})]}]}
             else:
-                out[f"ranout:t{tid}"] = {
-                    "type": "no_source", "show": show, "ep": missing, "title_id": tid,
-                    "text": f"{show}: sin fuente para {missing}. HolyArrs no tiene releases que valgan y no hay pack de la serie con {PACK_MIN_SEEDS} semillas o más.",
-                    "options": []}
+                handled.difference_update(it["slot_id"] for it in ran_out)  # 1b searches again, then stops
+
+        # 1b. Ran out (the download failed and no other release passes) with no pack from 1a.
+        # A show of several seasons with 2+ such episodes in one season takes the refused
+        # season pack, forced for one episode: HolyArrs imports the season from it. Else each
+        # episode or movie is searched again once a day, and after RAN_OUT_DAYS still without
+        # a release it stops looking (decide stop: keep up to date off for that episode, or
+        # for the movie's Version), so it leaves the queue and the daily summary lists it.
+        now = time.time()
+        left = [it for it in nd if it.get("why") == "ran_out" and it["slot_id"] not in handled]
+        by_season = {}
+        for it in left:
+            if it.get("episode") and it["episode"].get("season"):
+                by_season.setdefault((it["title_id"], it["episode"]["season"]), []).append(it)
+        for (tid, season), items in by_season.items():
+            if len(items) < 2 or len([s for s in seasons_of(tid) if s["number"]]) < 2:
+                continue
+            skip = [d["name"] for d in mine if d.get("title_id") == tid and d["phase"] == "failed"]
+            rel = _try(season_pack, tid, season, items[0]["slot_id"], skip, probes)
+            if not isinstance(rel, dict):
+                continue
+            handled.update(it["slot_id"] for it in items)
+            show, missing = show_of(items[0]), eps([it["episode"]["label"] for it in items])
+            out[f"spack:t{tid}s{season}"] = {
+                "type": "season_pack", "show": show, "ep": missing, "why": rel["name"][:70], "title_id": tid,
+                "slots": sorted(it["slot_id"] for it in items),
+                "text": f"{show}: {missing} sin releases que valgan. Una búsqueda de episodio rechaza el pack de temporada "
+                        f"«{rel['name']}» ({gb(rel['size'])}, {rel['seeders']} semillas).",
+                "options": [{"label": f"bajar ese pack ({gb(rel['size'])}) e importar de él la temporada {season}",
+                             "calls": [call("POST", f"/api/v1/releases/{rel['id']}/choose", {"force": True, "slot_id": items[0]["slot_id"]})]}]}
+        for it in left:
+            sid = it["slot_id"]
+            if sid in handled:
+                continue
+            handled.add(sid)
+            since = now - ago(it.get("since"))
+            r = ranout.setdefault(str(sid), {"since": since, "tries": 0, "last": since})
+            r["since"], r["seen"] = min(r["since"], since), now
+            label = it["episode"]["label"] if it.get("episode") else ""
+            head = f"{show_of(it)} {label}".strip()
+            base = {"show": show_of(it), "ep": label, "title_id": it["title_id"], "slots": [sid]}
+            days = (now - r["since"]) / DAY
+            if days >= RAN_OUT_DAYS:
+                out[f"ranout:stop:s{sid}"] = {
+                    **base, "type": "ran_out_stop", "why": f"{days:.0f} días",
+                    "text": f"{head}: sin release que valga desde hace {days:.0f} días ({r['tries']} búsquedas más). Dejo de buscarlo.",
+                    "options": [{"label": "dejar de buscarlo" if label else "dejar de buscarla (Keep up to date off en esa versión)",
+                                 "calls": [call("POST", f"/api/v1/needs-decision/{sid}/decide", {"action": "stop"})]}]}
+            elif now - r["last"] >= DAY:
+                out[f"ranout:retry:s{sid}:{r['tries']}"] = {
+                    **base, "type": "ran_out_retry", "why": "",
+                    "text": f"{head}: {it['reason']} Busco otra vez (van {r['tries']}; a los {RAN_OUT_DAYS} días lo dejo).",
+                    "options": [{"label": "buscar otra vez", "calls": [call("POST", f"/api/v1/needs-decision/{sid}/decide", {"action": "search"})]}]}
 
         # 1. Needs a decision, one case per download (or per slot without one).
         seen = set()
@@ -1437,6 +1522,7 @@ data:
         st.setdefault("msg_seq", 0)
         st.setdefault("probes", {})
         st.setdefault("swaps", {})
+        st.setdefault("ran_out", {})     # slot id -> {since, tries, last, seen}: ran out, searched again daily (1b)
         st.setdefault("first", {})       # case key -> first seen (WAIT)
         st.setdefault("log", [])         # automatic fixes since the last daily summary
         st.setdefault("digest_day", datetime.now(ZoneInfo("Europe/Madrid")).date().isoformat())  # date of the last daily summary
@@ -1512,6 +1598,9 @@ data:
         "pack_extract": "importados del pack «{why}»",
         "dead_torrents": "borrados {why}",
         "pack_top": "pack «{why}» el primero de la cola",
+        "season_pack": "sin releases sueltas que valgan, bajo el pack de temporada «{why}»",
+        "ran_out_retry": "sin releases que valgan, busco otra vez",
+        "ran_out_stop": "sin releases en {why}, dejo de buscarlos",
     }
 
 
@@ -1581,7 +1670,7 @@ data:
         """One pass. Fixes the auto cases, asks once about a new case that needs a person,
         and once a day (DIGEST_HOUR) sends the summary. Prints only when there is news."""
         now = time.time()
-        cur = cases(qb, st["probes"], st["swaps"])
+        cur = cases(qb, st["probes"], st["swaps"], st["ran_out"])
         props = st["proposals"]
         for p in props.values():
             gone = p["key"] not in cur
@@ -1639,6 +1728,9 @@ data:
                 if good and c["type"] in SWAP_TYPES:
                     for sl in c.get("slots", []):
                         st["swaps"].setdefault(str(sl), []).append(now)
+                if good and c["type"] == "ran_out_retry":
+                    r = st["ran_out"][str(c["slots"][0])]
+                    r["tries"], r["last"] = r["tries"] + 1, now
                 outcome(p, good, results, "a")
                 autos.append({**c, "pid": pid, "good": good})
                 continue
@@ -1664,6 +1756,8 @@ data:
                 del st["swaps"][k]
         for k in [k for k, v in st["probes"].items() if now - v.get("at", now) > 30 * DAY]:
             del st["probes"][k]
+        for k in [k for k, v in st["ran_out"].items() if now - v.get("seen", now) > RAN_OUT_KEEP_S]:
+            del st["ran_out"][k]
         for m in [k for k, m in st["messages"].items() if now - m["sent"] > 30 * DAY]:
             del st["messages"][m]
 
@@ -1697,7 +1791,7 @@ data:
         for c in o["calls"]:
             if not allowed(c):
                 return f"Rechazado: {c['method']} {c['path']} no está en la lista permitida."
-        cur = cases(qb, st["probes"], st["swaps"]).get(p["key"])
+        cur = cases(qb, st["probes"], st["swaps"], st["ran_out"]).get(p["key"])
         if cur is None:
             p["status"], p["closed"] = "resolved", time.time()
             return f"El caso {pid} ya no existe; no hago nada."
