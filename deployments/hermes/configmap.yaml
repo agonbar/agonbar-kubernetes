@@ -454,6 +454,7 @@ data:
         "season_pack": "auto",      # 2+ episodes of one season ran out, show of several seasons: choose the refused season pack (season_pack)
         "ran_out_retry": "auto",    # ran out and no pack: search again, once a day
         "ran_out_stop": "auto",     # still ran out after RAN_OUT_DAYS: stop looking (that episode, or the movie's Version)
+        "series_pack": "auto",      # still ran out, show of several seasons, no season pack: choose the refused whole-series pack (series_pack_multi)
         "pack_top": "auto",         # the pack ran_out_pack chose waits in qBittorrent's queue: put it first
         "dead_torrents": "auto",    # torrents at 0 % for a day with no live download: delete (frees qBittorrent active slots)
     }
@@ -747,6 +748,7 @@ data:
     PACK_MIN_SEEDS = 3
     PACK_EP_GB = (0.1, 3.05)   # a pack's size per episode of the season: min, max
     PACK_CACHE_S = 6 * 3600    # a title's releases are read again after this long
+    SERIES_PACK_MIN_EPS = 12   # empty episodes in the ran-out seasons of a show of several seasons before a whole-series pack
 
 
     def title_names(t):
@@ -810,6 +812,74 @@ data:
                 best = {k: x[k] for k in ("id", "name", "size", "seeders")}
         cache[f"spack:t{tid}s{season}"] = {"at": time.time(), "rel": best, "skip": sorted(skip)}
         return best
+
+
+    def pack_seasons(name, numbers):
+        """Seasons a whole-series pack's name holds, among the show's season numbers: a range
+        ("Season 1 8", "S01-S08", "S01 to 09"), or all of them for "Complete Series"."""
+        n = norm(name)
+        if re.search(r"\bcomplete (series|collection)\b", n):
+            return set(numbers)
+        m = re.search(r"\b(?:s|seasons?) ?0*(\d{1,2}) (?:to )?(?:s|seasons? )?0*(\d{1,2})\b", n)
+        if not m or not 1 <= int(m.group(1)) < int(m.group(2)):
+            return set()
+        return set(range(int(m.group(1)), int(m.group(2)) + 1)) & set(numbers)
+
+
+    def series_pack_multi(t, targets, skip, room, cache):
+        """The refused whole-series pack with most seeders that holds every target season of a
+        show of several seasons and is at most `room` bytes, or None. HolyArrs refuses it as
+        several seasons (match.several_seasons) or, unread, as no title (match.none: then its
+        name without [tags] starts with one of the title's names). Its name gives 2+ seasons
+        (pack_seasons); checks as season_pack: torrent, PACK_MIN_SEEDS, 720p or more, size fits
+        the episodes of those seasons, no dub without the original audio, not failed before
+        (skip: release names). The candidates are cached."""
+        c = cache.get(f"xpack:t{t['id']}")
+        if not c or time.time() - c["at"] >= PACK_CACHE_S:
+            numbers = {s["number"]: s.get("episodes") or 0 for s in seasons_of(t["id"]) if s["number"]}
+            names, found, off, total = title_names(t), {}, 0, 1
+            while off < total:
+                r = get(f"/api/v1/titles/{t['id']}/releases?limit=100&offset={off}")
+                total, off = r["total"], off + 100
+                for x in r["releases"]:
+                    fails = {y.get("code") for y in x.get("reasons") or [] if y.get("effect") == "fail"}
+                    bare = norm(re.sub(r"\[[^\]]*\]", " ", x["name"]))
+                    full = norm(x["name"])
+                    held = pack_seasons(x["name"], numbers)
+                    if (fails not in ({"match.none"}, {"match.several_seasons"}) or len(held) < 2
+                            or "match.none" in fails and not any(bare == n or bare.startswith(n + " ") for n in names)
+                            or x.get("protocol") != "torrent" or (x.get("seeders") or 0) < PACK_MIN_SEEDS
+                            or ((x.get("read") or {}).get("resolution") or 0) < 720
+                            or not PACK_EP_GB[0] * sum(numbers[s] for s in held) <= (x.get("size") or 0) / 1e9 <= PACK_EP_GB[1] * sum(numbers[s] for s in held)
+                            or re.search(r"\bdub(bed)?\b", full) and "dual" not in full):
+                        continue
+                    if x["name"] not in found or x["seeders"] > found[x["name"]]["seeders"]:
+                        found[x["name"]] = {**{k: x[k] for k in ("id", "name", "size", "seeders")}, "seasons": sorted(held)}
+            c = cache[f"xpack:t{t['id']}"] = {"at": time.time(), "rels": list(found.values())}
+        fit = [x for x in c["rels"] if x["name"] not in skip and set(targets) <= set(x["seasons"]) and x["size"] <= room]
+        return max(fit, key=lambda x: x["seeders"], default=None)
+
+
+    def series_files(raw, absno, year):
+        """(season, episode) -> paths of a whole-series pack's video files: SxxEyy in the file
+        name, else the number under a "Season N" folder, else the absolute number (absno).
+        Movie, OVA and extras folders are left out, and so is an absolute number under a
+        folder naming another year: another series of the show counting from 1 again."""
+        by = {}
+        for path, base, _ in videos(raw):
+            dirs = path[len(raw["SavePath"].rstrip("/")) + 1:].split("/")[1:-1]  # below the torrent's own folder
+            if re.search(r"(?i)\b(movies?|films?|gekijouban|ovas?|oads?|specials?|extras?)\b", "/".join(dirs)):
+                continue
+            e = ep_of(base)
+            if e and e[0] is None and dirs:
+                m = re.search(r"(?i)\b(?:season|s) ?0*(\d{1,2})\b", dirs[-1])
+                if m:
+                    e = (int(m.group(1)), e[1])
+            if e and e[0] is None:
+                e = None if set(re.findall(r"\b(?:19|20)\d\d\b", " ".join(dirs + [base]))) - {str(year)} else absno.get(e[1])
+            if e:
+                by.setdefault(e, []).append(path)
+        return by
 
 
     DEAD_STATES = {"stalledDL", "metaDL"}
@@ -1131,6 +1201,95 @@ data:
                         f"«{rel['name']}» ({gb(rel['size'])}, {rel['seeders']} semillas).",
                 "options": [{"label": f"bajar ese pack ({gb(rel['size'])}) e importar de él la temporada {season}",
                              "calls": [call("POST", f"/api/v1/releases/{rel['id']}/choose", {"force": True, "slot_id": items[0]["slot_id"]})]}]}
+
+        # 1c. Still ran out in a show of several seasons, no season pack: when the seasons with
+        # ran-out episodes miss SERIES_PACK_MIN_EPS episodes or more, the refused whole-series
+        # pack (series_pack_multi) that fits the torrents SSD and the library folder with
+        # margin, forced for one episode like 1a. Once done, its files go to empty episodes
+        # only (series_files, pack_extract): it replaces nothing. One such pack per show:
+        # after it, what is still missing goes on to the search again and stop below.
+        by_title, disks, ssd = {}, None, None
+        for it in left:
+            if it["slot_id"] not in handled and it.get("episode") and len([s for s in seasons_of(it["title_id"]) if s["number"]]) >= 2:
+                by_title.setdefault(it["title_id"], []).append(it)
+        for tid, items in by_title.items():
+            numbers = {s["number"]: s.get("episodes") or 0 for s in seasons_of(tid) if s["number"]}
+            show, version = show_of(items[0]), items[0]["version"]
+            packs = [d for d in mine if d.get("title_id") == tid and d["id"] and d["phase"] != "failed"
+                     and len(pack_seasons(d["name"], numbers)) >= 2]
+            if any(d["phase"] not in ("done", "needs_a_decision") for d in packs):
+                handled.update(it["slot_id"] for it in items)
+                for d in packs:
+                    if d["phase"] == "waiting" and d.get("hash"):
+                        out[f"packtop:dl{d['id']}"] = {
+                            "type": "pack_top", "show": show, "ep": "", "why": d["name"][:70],
+                            "text": f"{show}: el pack «{d['name']}» espera en la cola de qBittorrent",
+                            "options": [{"label": "ponerlo el primero de la cola",
+                                         "calls": [call("POST", "/api/v2/torrents/topPrio", {"hash": d["hash"].lower()}, "qbit")]}]}
+                continue
+            empty, absno = {}, {}
+            for s in numbers:
+                for e in get(f"/api/v1/titles/{tid}/episodes?season={s}")["episodes"]:
+                    if e.get("absolute"):
+                        absno[e["absolute"]] = (s, e["episode"])
+                    for sl in e.get("slots") or []:
+                        if sl.get("version") == version and not sl.get("file_id") and sl.get("state") not in IMPORTED | {"not_out_yet", "downloading"}:
+                            empty[(s, e["episode"])] = sl["id"]
+            label = {sid: f"S{k[0]:02d}E{k[1]:02d}" for k, sid in empty.items()}
+            t = get(f"/api/v1/titles/{tid}")
+            for d in packs:
+                if d["id"] not in raw:
+                    continue
+                by = series_files(raw[d["id"]], absno, t.get("year"))
+                mapping = [{"path": by[k][0], "slot_id": sid, "mode": "copy"} for k, sid in sorted(empty.items()) if len(by.get(k, [])) == 1]
+                if not mapping:
+                    continue
+                item = {"title_id": tid, "release_name": d["name"], "version": version,
+                        "pack": [{"label": label[m["slot_id"]], "slot_id": m["slot_id"]} for m in mapping]}
+                try:
+                    bad, _ = pack_problems(item, mapping, d.get("size"))
+                except Exception as e:
+                    bad = [f"no pude comprobarlo: {str(e)[:80]}"]
+                if not mapping:
+                    continue
+                got = eps([label[m["slot_id"]] for m in mapping])
+                handled.update(it["slot_id"] for it in items)
+                handled.update(x["slot_id"] for x in nd if x.get("download_id") == d["id"])
+                out[f"packx:dl{d['id']}"] = {
+                    "type": "pack_extract_check" if bad else "pack_extract", "show": show, "ep": got, "why": d["name"][:70],
+                    "title_id": tid, "slots": sorted(m["slot_id"] for m in mapping),
+                    "text": f"{show}: faltan {len(empty)} episodios y «{d['name']}» trae {len(mapping)} ({got})."
+                            + (" No lo importo solo: " + "; ".join(bad[:3]) + "." if bad else ""),
+                    "options": [{"label": f"importar {len(mapping)} ficheros de la descarga por temporada y episodio",
+                                 "calls": [call("POST", "/api/v1/manual-import", {"items": mapping})]}]}
+                break
+            targets = {it["episode"]["season"] for it in items}
+            want = sorted(k for k in empty if k[0] in targets)
+            if packs or len(want) < SERIES_PACK_MIN_EPS:
+                continue
+            if disks is None:
+                disks = get("/api/v1/health/disks")["disks"]
+                ssd = qb.get("/api/v2/sync/maindata")["server_state"]["free_space_on_disk"] - (DISK_MIN_FREE_GB + DISK_MARGIN_GB) * 1e9
+            lib = max((x for x in disks if (t.get("folder_path") or "").startswith(x["path"].rstrip("/") + "/")),
+                      key=lambda x: len(x["path"]), default=None)
+            if not lib:
+                continue
+            room = min(ssd, lib["free_bytes"] - (DISK_MIN_FREE_GB + DISK_MARGIN_GB) * 1e9)
+            skip = [d["name"] for d in mine if d.get("title_id") == tid and d["phase"] == "failed"]
+            rel = _try(series_pack_multi, t, targets, skip, room, probes)
+            if not isinstance(rel, dict):
+                continue
+            handled.update(it["slot_id"] for it in items)
+            missing = eps([label[empty[k]] for k in want])
+            out[f"xpack:t{tid}"] = {
+                "type": "series_pack", "show": show, "ep": missing, "why": rel["name"][:70], "title_id": tid,
+                "slots": sorted(it["slot_id"] for it in items),
+                "text": f"{show}: faltan {len(want)} episodios ({missing}) sin releases sueltas ni pack de temporada que valgan. "
+                        f"HolyArrs rechaza el pack de la serie «{rel['name']}» ({gb(rel['size'])}, {rel['seeders']} semillas, "
+                        f"temporadas {rel['seasons'][0]}-{rel['seasons'][-1]}); cabe en el SSD y en la biblioteca.",
+                "options": [{"label": f"bajar ese pack ({gb(rel['size'])}) e importar de él solo los episodios que faltan",
+                             "calls": [call("POST", f"/api/v1/releases/{rel['id']}/choose", {"force": True, "slot_id": items[0]["slot_id"]})]}]}
+
         for it in left:
             sid = it["slot_id"]
             if sid in handled:
@@ -1599,6 +1758,7 @@ data:
         "dead_torrents": "borrados {why}",
         "pack_top": "pack «{why}» el primero de la cola",
         "season_pack": "sin releases sueltas que valgan, bajo el pack de temporada «{why}»",
+        "series_pack": "sin releases sueltas ni de temporada, bajo el pack de la serie «{why}»",
         "ran_out_retry": "sin releases que valgan, busco otra vez",
         "ran_out_stop": "sin releases en {why}, dejo de buscarlos",
     }
