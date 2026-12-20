@@ -1,0 +1,67 @@
+# The subtitle broker of holyarrs-subs-ai (ADR-24). The HolyArrs plugin queues jobs here and
+# the module that llm-worker runs on work-vm-00 claims them. Both send SUBS_BROKER_TOKEN.
+# Source: gitea agonbar/holyarrs-subs-ai, deploy/broker.yaml.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: subs-broker-data
+  namespace: piracy
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
+  storageClassName: truenas-nfs-ssd-lan
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: subs-broker
+  namespace: piracy
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: subs-broker}
+  template:
+    metadata:
+      labels: {app: subs-broker}
+    spec:
+      imagePullSecrets:
+        # read:package token of the Gitea registry, the same one bookorbit uses
+        - name: astrolibro-registry
+      securityContext: {fsGroup: 65532}
+      containers:
+        - name: broker
+          image: gitea.adriangonzalezbarbosa.eu/agonbar/holyarrs-subs-ai:0.3.0
+          args: [broker]
+          env:
+            - {name: SUBS_BROKER_DATA, value: /data}
+          envFrom:
+            - secretRef: {name: subs-broker-token}
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: subs-broker-data}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: subs-broker
+  namespace: piracy
+spec:
+  # Fixed, so work-vm-00 (a lamg node) reaches it from the host through kube-proxy
+  # without cluster DNS: SUBS_BROKER_URL=http://10.43.240.24 in the dotfiles.
+  clusterIP: 10.43.240.24
+  selector: {app: subs-broker}
+  ports:
+    - {name: http, port: 80, targetPort: http}
