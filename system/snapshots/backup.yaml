@@ -438,14 +438,23 @@ data:
                   [ \$RC -eq 0 ] || [ \$RC -eq 24 ] || exit \$RC
                   # Copiar en crudo una SQLite viva con WAL da un fichero que
                   # restaura como "malformed", que es justo el estado del que hubo
-                  # que sacar houndarr. El dot-command .backup si es consistente en
-                  # caliente (nada de backticks en este heredoc: lo ejecuta el shell
-                  # de fuera al generar el Job) y
-                  # ahorra tener que parar el servicio cada noche.
+                  # que sacar houndarr. VACUUM INTO es consistente en caliente (nada
+                  # de backticks en este heredoc: lo ejecuta el shell de fuera al
+                  # generar el Job) y ahorra parar el servicio cada noche. No usar
+                  # .backup: vuelve a empezar con cada escritura de otro proceso, y
+                  # con HolyArrs (3.4 GB, escribiendo sin parar) no terminaba nunca;
+                  # la copia de holyarrs.db se quedo en la del 2026-12-11. VACUUM
+                  # INTO lee en una sola transaccion. Escribe a .tmp y renombra, y
+                  # borra -wal/-shm sueltos que dejo .backup, que junto a la copia
+                  # nueva la corromperian al abrirla.
                   for db in /source/*.db; do
                     [ -e "\$db" ] || continue
+                    out="\$DEST/\$(basename "\$db")"
                     echo "sqlite backup: \$(basename "\$db")"
-                    sqlite3 "\$db" ".backup '\$DEST/\$(basename "\$db")'" || exit 1
+                    rm -f "\$out.tmp"
+                    sqlite3 "\$db" "VACUUM INTO '\$out.tmp'" || exit 1
+                    mv "\$out.tmp" "\$out" || exit 1
+                    rm -f "\$out-wal" "\$out-shm"
                   done
                   exit 0
               volumeMounts:
