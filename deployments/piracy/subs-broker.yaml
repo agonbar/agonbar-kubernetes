@@ -31,6 +31,8 @@ spec:
       imagePullSecrets:
         # read:package token of the Gitea registry, the same one bookorbit uses
         - name: astrolibro-registry
+      # Only the nas nodes run the truenas-nfs-ssd-lan CSI driver; nas02 is HolyArrs' node.
+      nodeSelector: {kubernetes.io/hostname: nas02-k3s}
       securityContext: {fsGroup: 65532}
       containers:
         - name: broker
