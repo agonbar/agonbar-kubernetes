@@ -787,7 +787,7 @@ data:
         """The refused season pack with most seeders for one season of a show, or None.
         An episode search refuses a season pack at match (match.season_pack) and judges
         nothing past it, so the checks are here: no other failed reason, it holds that
-        season, torrent, PACK_MIN_SEEDS, 1080p or more, size fits its episodes, no dub
+        season, torrent, PACK_MIN_SEEDS, 720p or more, size fits its episodes, no dub
         without the original audio, not failed before (skip: release names). Cached."""
         c = cache.get(f"spack:t{tid}s{season}")
         if c and time.time() - c["at"] < PACK_CACHE_S and c.get("skip") == sorted(skip):
@@ -801,7 +801,7 @@ data:
             if (not m or int(m.group(2)) != season
                     or {y.get("code") for y in reasons if y.get("effect") == "fail"} != {"match.season_pack"}
                     or x.get("protocol") != "torrent" or (x.get("seeders") or 0) < PACK_MIN_SEEDS
-                    or ((x.get("read") or {}).get("resolution") or 0) < 1080
+                    or ((x.get("read") or {}).get("resolution") or 0) < 720
                     or not PACK_EP_GB[0] * int(m.group(1)) <= (x.get("size") or 0) / 1e9 <= PACK_EP_GB[1] * int(m.group(1))
                     or re.search(r"\bdub(bed)?\b", full) and "dual" not in full
                     or x["name"] in skip):
