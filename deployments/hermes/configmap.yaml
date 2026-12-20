@@ -431,6 +431,7 @@ data:
         "held": "ask",              # held by the import-check plugin
         "held_retry": "ask",        # held for untagged audio and whisper away: retried quietly for a day (WAIT)
         "held_lang_ok": "auto",     # held, but whisper hears the show's original language: import
+        "held_lang_better": "auto", # same, the slot holds a file and the release scores more points: import replacing it
         "held_lang_wrong": "auto",  # held, and whisper surely hears another language: no original audio, swap
         "nomatch": "ask",           # no file matched an episode
         "pack_ok": "auto",          # no match, but every file maps 1:1 to an empty slot, lengths fit: import
@@ -453,7 +454,7 @@ data:
         "dead_torrents": "auto",    # torrents at 0 % for a day with no live download: delete (frees qBittorrent active slots)
     }
 
-    SUPERSEDE = {"paused", "held_lang_ok", "held_lang_wrong", "pack_ok", "pack_better", "wrongseries", "redundant", "stalled_partial", "disk"}
+    SUPERSEDE = {"paused", "held_lang_ok", "held_lang_better", "held_lang_wrong", "pack_ok", "pack_better", "wrongseries", "redundant", "stalled_partial", "disk"}
     RECUR_OK = {"paused", "disk", "dead_torrents"}  # auto again when the case comes back; other types ask the second time
     FAMILY = {"held_retry": "held"}  # changing within a family is not news: no new question
     SWAP_TYPES = {"wrongseries", "wrongseries_dl"}
@@ -705,6 +706,7 @@ data:
     SEASON_ALIASES = {
         # Bleach TYBW: 千年血戦篇 romanized, and the subtitles of its parts 2-4
         "thousand year blood war": ["sennen kessen", "ketsubetsu tan", "soukoku tan", "kashin hen", "tybw"],
+        "golden wind": ["ougon no kaze"],  # JoJo part 5
     }
 
     # Season names by title id, replacing HolyArrs' own. HolyArrs names seasons by TMDB's
@@ -934,6 +936,25 @@ data:
         return bad, better
 
 
+    def held_has_file(item, size):
+        """("better", why) when a held single file's release scores strictly higher than the
+        file its slot already holds (ladder step, then points, as pack_problems ranks them),
+        ("worse", why) when it does not or names another season (arc) of the show, and
+        (None, why) when a score cannot be read."""
+        if item.get("episode"):
+            other = wrong_season(item["release_name"], item["title"], seasons_of(item["title_id"]), {item["episode"]["season"]})
+            if other:
+                return "worse", f"es de «{other}», no de la temporada {item['episode']['season']}"
+        score = release_score(item, size)
+        if not score:
+            return None, "no sé si el release puntúa más que lo que hay"
+        status, pts = api("GET", f"/api/v1/titles/{item['title_id']}/points?slot={item['slot_id']}")
+        have = (step_rank(score[0], pts.get("step")), pts.get("points")) if status == 200 and isinstance(pts, dict) else (-1, None)
+        if have[0] < 0 or have[1] is None:
+            return None, "no sé la puntuación del fichero que hay"
+        return ("better" if score[1:3] > have else "worse"), f"{pts['step']} {have[1]} -> {score[3]} {score[2]} puntos"
+
+
     def better_note(better):
         return f"sustituye {len(better)} ficheros que puntúan menos ({better[0][0]}: {better[0][1]} -> {better[0][2]})"
 
@@ -944,7 +965,8 @@ data:
         probes = {} if probes is None else probes
         out = {}
         view = get("/api/v1/downloads/view")["downloads"]
-        raw = {d["ID"]: d for d in get("/api/v1/downloads?limit=1000")["downloads"]}
+        # limit 500 is the API maximum; a larger one falls back to its default of 50
+        raw = {d["ID"]: d for d in get("/api/v1/downloads?limit=500")["downloads"]}
         mine = [d for d in view if not d.get("outside")]
         vby = {d["id"]: d for d in mine}
         nd = get("/api/v1/needs-decision")["items"]
@@ -1076,7 +1098,7 @@ data:
                 if mapping:
                     imp = {"label": f"importar los {len(mapping)} ficheros por número de episodio" if pack else f"importar igualmente {files[0][1]}",
                            "calls": [call("POST", "/api/v1/manual-import", {"items": mapping})]}
-                kind, note, opts = "held", "", [o for o in (imp, swap) if o]
+                kind, note, opts, tag = "held", "", [o for o in (imp, swap) if o], ""
                 # The import-check could not read the audio language. If the file has one
                 # untagged audio track, whisper names its language and the track counts as
                 # tagged with it, under the import-check's own rule (wanted() in
@@ -1100,13 +1122,35 @@ data:
                                         kind, note = "held", note + " No lo importo solo: " + "; ".join(bad[:3]) + "."
                                     elif better:
                                         note += " Al importar " + better_note(better) + "."
+                                elif it.get("has_copy"):
+                                    # HolyArrs refuses a plain import into a slot that holds a file
+                                    # (207 "already has a file"): replace it only when the release
+                                    # scores more, else the download is surplus and goes.
+                                    mapping[0]["replace"] = True
+                                    imp["label"] += ", sustituyendo el fichero que hay"
+                                    size = (vby.get(did) or {}).get("size") or (it.get("incoming") or {}).get("size")
+                                    try:
+                                        verdict, why2 = held_has_file(it, size)
+                                    except Exception as e:
+                                        verdict, why2 = None, f"no pude comprobarlo: {str(e)[:80]}"
+                                    if verdict == "better":
+                                        kind, tag = "held_lang_better", why2
+                                        note += f" Sustituye el fichero que hay ({why2})."
+                                    elif verdict == "worse":
+                                        kind, tag = "redundant", gb(size or 0)
+                                        note += f" El episodio ya tiene fichero y esto no lo mejora ({why2}): sobra."
+                                        opts = [{"label": f"quitar la descarga y borrar sus datos ({gb(size or 0)}), rechazando el release",
+                                                 "calls": [call("POST", f"/api/v1/downloads/{did}/remove",
+                                                                {"delete_files": True, "turn_down": True, "search_again": False})]}]
+                                    else:
+                                        kind, note = "held", note + f" No lo importo solo: el episodio ya tiene fichero y {why2}."
                             elif lang:
                                 kind, opts = "held_lang_wrong", [swap]
                                 note += f" Sin audio original ({orig.group(1)})."
                     except Exception as e:  # pod or whisper away: retried quietly (WAIT), then a person decides
                         kind, note = "held_retry", f" (no pude comprobar el audio: {str(e)[:80]})"
                 out[key] = {"type": kind, "text": f"{head}: retenido por el import-check ({why}).{note}", "options": opts,
-                            "show": show_of(it), "ep": span, "why": orig.group(1) if orig else ""}
+                            "show": show_of(it), "ep": span, "why": tag or (orig.group(1) if orig else "")}
             elif reason.startswith("No file in the download matched"):
                 kind, opts, note = "nomatch", [swap], ""
                 targets = {int(m.group(1)) for s in (pack or [it["episode"]]) if (m := re.match(r"S(\d+)E", s["label"]))}
@@ -1455,6 +1499,7 @@ data:
         "paused": "reanudado",
         "stalled_zero": "sin semillas, busco otra versión",
         "held_lang_ok": "importado, Whisper oye el audio original ({why})",
+        "held_lang_better": "importado, sustituye un fichero con menos puntos ({why})",
         "held_lang_wrong": "sin audio original ({why}), busco otra versión",
         "pack_ok": "pack importado",
         "pack_better": "pack importado, sustituye ficheros con menos puntos",
