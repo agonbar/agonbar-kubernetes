@@ -457,6 +457,9 @@ data:
         "series_pack": "auto",      # still ran out, show of several seasons, no season pack: choose the refused whole-series pack (series_pack_multi)
         "pack_top": "auto",         # the pack ran_out_pack chose waits in qBittorrent's queue: put it first
         "dead_torrents": "auto",    # torrents at 0 % for a day with no live download: delete (frees qBittorrent active slots)
+        "orphan_import": "auto",    # a failed download's torrent finished later: import its files 1:1 into the empty slots, then delete it
+        "orphan_check": "ask",      # same, but mapping, length, score or audio language check failed
+        "orphan_done": "auto",      # same, and every slot of it already holds a file: delete the torrent
     }
 
     SUPERSEDE = {"paused", "held_lang_ok", "held_lang_better", "held_lang_wrong", "pack_ok", "pack_better", "wrongseries", "redundant", "stalled_partial", "disk"}
@@ -487,6 +490,8 @@ data:
          lambda b: isinstance(b, dict) and set(b) == {"hash"} and re.fullmatch(r"[0-9a-f]{40}", b["hash"] or "")),
         ("qbit", "POST", re.compile(r"^/api/v2/torrents/delete$"),
          lambda b: isinstance(b, dict) and set(b) == {"hash", "dead"} and b["dead"] is True and re.fullmatch(r"[0-9a-f]{40}", b["hash"] or "")),
+        ("qbit", "POST", re.compile(r"^/api/v2/torrents/delete$"),
+         lambda b: isinstance(b, dict) and set(b) == {"hash", "orphan"} and b["orphan"] is True and re.fullmatch(r"[0-9a-f]{40}", b["hash"] or "")),
     ]
 
 
@@ -1063,6 +1068,43 @@ data:
         return f"sustituye {len(better)} ficheros que puntúan menos ({better[0][0]}: {better[0][1]} -> {better[0][2]})"
 
 
+    def orphan_slots(tid, r):
+        """slot id -> (episode, slot) for the slots of a failed download."""
+        want, found = set(r.get("SlotIDs") or []), {}
+        for e in get(f"/api/v1/titles/{tid}/episodes")["episodes"]:
+            for sl in e.get("slots") or []:
+                if sl["id"] in want:
+                    found[sl["id"]] = (e, sl)
+        return found
+
+
+    # ISO 639-1 (titles, whisper) to the 639-2 codes in Matroska audio tags.
+    LANG3 = {"ja": {"jpn"}, "en": {"eng"}, "ko": {"kor"}, "zh": {"chi", "zho"}, "es": {"spa"}, "fr": {"fre", "fra"},
+             "de": {"ger", "deu"}, "it": {"ita"}, "pt": {"por"}, "ru": {"rus"}}
+
+
+    def orphan_language(tid, paths, cache):
+        """Why the files may lack the title's original audio, or [] when each has it: tagged,
+        or (one untagged track) heard by whisper on the first such file."""
+        orig = get(f"/api/v1/titles/{tid}").get("original_language") or ""
+        codes = LANG3.get(orig, set()) | {orig}
+        untagged, probed = [], probe(paths)
+        if len(probed) != len(paths):
+            return ["no pude leer el audio de todos los ficheros"]
+        for p, pr in probed.items():
+            if any(a in codes for a in pr["audio"]):
+                continue
+            if len(pr["audio"]) == 1 and pr["audio"][0] in ("", "und"):
+                untagged.append((p, pr["duration"]))
+            else:
+                return [f"{p.rsplit('/', 1)[-1][:50]} no trae audio {orig or '?'} ({', '.join(pr['audio']) or 'sin audio'})"]
+        if untagged:
+            lang, samples = audio_language(untagged[0][0], untagged[0][1], cache)
+            if lang != orig:
+                return [f"Whisper no oye {orig} ({', '.join(f'{l} {p:.2f}' for l, p in samples)})"]
+        return []
+
+
     def cases(qb, probes=None, swaps=None, ranout=None):
         """Every current case: key -> {type, text, options:[{label, calls}]}.
         `probes` caches the audio-language checks per file across runs; `ranout` keeps
@@ -1467,6 +1509,51 @@ data:
                         "options": [{"label": "cambiar de release (la marca como fallida, la rechaza y busca otra)",
                                      "calls": [call("POST", f"/api/v1/downloads/{d['id']}/mark-failed")]}]}
 
+        # 2c. A stalled download this steward (or a person) marked failed keeps its torrent in
+        # qBittorrent, and the torrent can still finish later. HolyArrs no longer owns it:
+        # the view shows it as id 0, done, and nothing imports it. Its files fill the empty
+        # slots of the failed download (numbered 1:1, lengths fit, pack_problems), when
+        # every file carries the title's original audio language, or whisper hears it on
+        # a single untagged track. Then its torrent goes (orphan delete, run_calls re-checks).
+        failed_by_hash = {(r.get("ExternalID") or "").lower(): r for r in raw.values() if r.get("State") == "failed"}
+        for d in mine:
+            r = failed_by_hash.get((d.get("hash") or "").lower())
+            if d["id"] or d["phase"] != "done" or (d.get("progress") or 0) < 1 or not r or d.get("kind") != "show" or not d.get("title_id"):
+                continue
+            tid, h = d["title_id"], d["hash"].lower()
+            slots = orphan_slots(tid, r)
+            item = {"title_id": tid, "release_name": d["name"], "version": d.get("version"),
+                    "pack": [{"label": f"S{e['season']:02d}E{e['episode']:02d}", "slot_id": sid} for sid, (e, _) in sorted(slots.items())]}
+            drop = {"label": f"borrar el torrent y sus datos ({gb(d.get('size') or 0)})",
+                    "calls": [call("POST", "/api/v2/torrents/delete", {"hash": h, "orphan": True}, "qbit")]}
+            head = f"{show_of(d)} {eps([s['label'] for s in item['pack']])}: «{d['name']}» se marcó fallida y terminó después en qBittorrent"
+            base = {"show": show_of(d), "ep": eps([s["label"] for s in item["pack"]]), "title_id": tid, "slots": sorted(slots)}
+            if len(slots) != len(r.get("SlotIDs") or []):
+                continue  # a slot no longer listed: leave it to a person
+            if all(sl.get("file_id") and sl.get("state") != "needs_a_decision" for _, sl in slots.values()):
+                out[f"orphan:h{h[:12]}"] = {**base, "type": "orphan_done", "why": gb(d.get("size") or 0),
+                                            "text": head + ". Todos sus episodios ya tienen fichero: sobra.", "options": [drop]}
+                continue
+            mapping = pack_mapping(item, r)
+            if not mapping:
+                out[f"orphan:h{h[:12]}"] = {**base, "type": "orphan_check", "text": head + ". Sus ficheros no casan uno a uno con los episodios.", "options": [drop]}
+                continue
+            try:
+                bad, better = pack_problems(item, mapping, d.get("size"))
+                bad += orphan_language(tid, [m["path"] for m in mapping], probes)
+            except Exception as e:
+                bad, better = [f"no pude comprobarlo: {str(e)[:80]}"], []
+            imp = {"label": f"importar los {len(mapping)} ficheros por número de episodio y borrar el torrent",
+                   "calls": [call("POST", "/api/v1/manual-import", {"items": mapping}),
+                             call("POST", "/api/v2/torrents/delete", {"hash": h, "orphan": True}, "qbit")]}
+            note = " Cada fichero cae en un episodio distinto, las duraciones cuadran y el audio original está."
+            if better:
+                note += " Al importar " + better_note(better) + "."
+            if bad:
+                note = " No lo importo solo: " + "; ".join(bad[:3]) + "."
+            out[f"orphan:h{h[:12]}"] = {**base, "type": "orphan_check" if bad else "orphan_import", "why": d["name"][:60],
+                                        "text": head + "." + note, "options": [imp, drop]}
+
         # 3b. Dead torrents. HolyArrs leaves the torrent of a failed download in qBittorrent
         # (remove_failed is off), and some torrents have no download at all (id 0). Started
         # but inactive, each holds one of qBittorrent's max_active_torrents slots (40) for
@@ -1631,6 +1718,22 @@ data:
                 status = qb.post("/api/v2/torrents/topPrio", {"hashes": c["body"]["hash"]})
                 results.append({"call": c, "status": status, "body": c["body"]["hash"]})
                 continue
+            if c["kind"] == "qbit" and c["body"].get("orphan"):
+                # The torrent of a failed download (2c): complete, HolyArrs owns no live
+                # download for it, and every slot of the failed download holds a file now.
+                h = c["body"]["hash"]
+                t = qb.get("/api/v2/torrents/info?hashes=" + h)
+                d = next((d for d in view if (d.get("hash") or "").lower() == h), None)
+                r = next((r for r in get("/api/v1/downloads?limit=500")["downloads"]
+                          if (r.get("ExternalID") or "").lower() == h and r.get("State") == "failed"), None)
+                filled = bool(r and d and d.get("title_id")) and all(
+                    sl.get("file_id") and sl.get("state") in IMPORTED for _, sl in orphan_slots(d["title_id"], r).values())
+                if not t or t[0]["progress"] < 1 or not d or d["id"] or not filled:
+                    results.append({"call": c, "status": "saltado", "body": "ya no está, o algún episodio sigue sin fichero"})
+                    continue
+                status = qb.post("/api/v2/torrents/delete", {"hashes": h, "deleteFiles": "true"})
+                results.append({"call": c, "status": status, "body": t[0]["name"]})
+                continue
             if c["kind"] == "qbit" and c["body"].get("dead"):
                 h = c["body"]["hash"]
                 t = qb.get("/api/v2/torrents/info?hashes=" + h)
@@ -1756,6 +1859,8 @@ data:
         "ran_out_pack": "sin releases que valgan, bajo el pack «{why}»",
         "pack_extract": "importados del pack «{why}»",
         "dead_torrents": "borrados {why}",
+        "orphan_import": "fallida que terminó después, importada «{why}»",
+        "orphan_done": "fallida que terminó después y sobraba, borrada ({why})",
         "pack_top": "pack «{why}» el primero de la cola",
         "season_pack": "sin releases sueltas que valgan, bajo el pack de temporada «{why}»",
         "series_pack": "sin releases sueltas ni de temporada, bajo el pack de la serie «{why}»",
