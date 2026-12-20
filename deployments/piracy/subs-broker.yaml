@@ -40,6 +40,9 @@ spec:
           args: [broker]
           env:
             - {name: SUBS_BROKER_DATA, value: /data}
+            # The plugin queues every anime file missing Spanish on its own; a
+            # job weighs ~0.1-2 MB, so 1000 fit the 2Gi volume.
+            - {name: SUBS_BROKER_MAX_PENDING, value: "1000"}
           envFrom:
             - secretRef: {name: subs-broker-token}
           ports:
