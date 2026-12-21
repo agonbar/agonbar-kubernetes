@@ -36,7 +36,7 @@ spec:
       securityContext: {fsGroup: 65532}
       containers:
         - name: broker
-          image: gitea.adriangonzalezbarbosa.eu/agonbar/holyarrs-subs-ai:0.3.5
+          image: gitea.adriangonzalezbarbosa.eu/agonbar/holyarrs-subs-ai:0.3.6
           args: [broker]
           env:
             - {name: SUBS_BROKER_DATA, value: /data}
