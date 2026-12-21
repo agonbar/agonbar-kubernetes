@@ -50,8 +50,9 @@ spec:
           readinessProbe:
             httpGet: {path: /healthz, port: http}
           resources:
-            requests: {cpu: 10m, memory: 32Mi}
-            limits: {memory: 256Mi}
+            # Keeps every job in memory: 256Mi was OOM-killed on boot with a few hundred queued.
+            requests: {cpu: 10m, memory: 512Mi}
+            limits: {memory: 2Gi}
           volumeMounts:
             - {name: data, mountPath: /data}
       volumes:
