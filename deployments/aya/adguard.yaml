@@ -229,6 +229,9 @@ spec:
     metadata:
       labels:
         app: adguard
+      annotations:
+        # La config se lee al arrancar: cambia la fecha al tocar el ConfigMap.
+        config-rev: "2026-12-21"
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
