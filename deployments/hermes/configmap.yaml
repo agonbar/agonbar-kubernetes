@@ -442,6 +442,7 @@ data:
         "wrongseries_dl": "auto",   # same, seen while it still downloads: mark it failed
         "redundant": "auto",        # every file lands on a slot already holding one with as many points: remove it and its data
         "decision": "notice",       # other needs-a-decision reasons
+        "broken": "notice",         # the script failed on this case; the rest went on
         "stuck": "ask",             # swaps keep landing on another arc: stop searching those episodes
         "disk": "auto",             # torrents SSD low: delete imported torrents, biggest first, to threshold + margin
         "disk_failed": "ask",       # still low after that: delete failed downloads (rejected, never imported)
@@ -750,7 +751,7 @@ data:
     # parser takes the name for a movie and the group for part of the title, and refuses
     # the release as matching no title (match.none). Only single-episode releases are left,
     # and old ones have no seeds. Same in HolyArrs 1.3.32 and 1.4.5.
-    PACK_MIN_SEEDS = 3
+    PACK_MIN_SEEDS = 1         # packs are the last resort and the most seeded wins: one seeder beats nothing
     PACK_EP_GB = (0.1, 3.05)   # a pack's size per episode of the season: min, max
     PACK_CACHE_S = 6 * 3600    # a title's releases are read again after this long
     SERIES_PACK_MIN_EPS = 12   # empty episodes in the ran-out seasons of a show of several seasons before a whole-series pack
@@ -1105,6 +1106,10 @@ data:
         return []
 
 
+    def broken(what, e):
+        return {"type": "broken", "text": f"no pude revisar {what}: fallo del script, {type(e).__name__}: {str(e)[:80]}", "options": []}
+
+
     def cases(qb, probes=None, swaps=None, ranout=None):
         """Every current case: key -> {type, text, options:[{label, calls}]}.
         `probes` caches the audio-language checks per file across runs; `ranout` keeps
@@ -1357,14 +1362,17 @@ data:
                     "options": [{"label": "buscar otra vez", "calls": [call("POST", f"/api/v1/needs-decision/{sid}/decide", {"action": "search"})]}]}
 
         # 1. Needs a decision, one case per download (or per slot without one).
+        # A case that fails becomes a notice: it must not stop the others (on 2026-12-21 one
+        # movie broke every scan for 14 h).
         seen = set()
-        for it in nd:
+
+        def decide(it):
             if it["slot_id"] in handled:
-                continue
+                return
             did = it.get("download_id")
             key = f"nd:dl{did}" if did else f"nd:slot{it['slot_id']}"
             if key in seen:
-                continue
+                return
             seen.add(key)
             pack = it.get("pack") or []
             span = f"{pack[0]['label']}-{pack[-1]['label']}" if len(pack) > 1 else (it["episode"]["label"] if it.get("episode") else "")
@@ -1485,6 +1493,13 @@ data:
             else:
                 out[key] = {"type": "decision", "text": f"{head}: necesita una decisión ({reason})", "options": []}
 
+        for it in nd:
+            try:
+                decide(it)
+            except Exception as e:
+                key = f"nd:dl{it['download_id']}" if it.get("download_id") else f"nd:slot{it['slot_id']}"
+                out[key] = broken(f"{it.get('title')} ({it.get('reason')})", e)
+
         # 2. Stalls: HolyArrs says stalled, or no seeds and no speed for a day. `since` is
         # the last progress, so a partial stall is swapped after a day without any.
         for d in mine:
@@ -1522,10 +1537,11 @@ data:
         # every file carries the title's original audio language, or whisper hears it on
         # a single untagged track. Then its torrent goes (orphan delete, run_calls re-checks).
         failed_by_hash = {(r.get("ExternalID") or "").lower(): r for r in raw.values() if r.get("State") == "failed"}
-        for d in mine:
+
+        def orphan(d):
             r = failed_by_hash.get((d.get("hash") or "").lower())
             if d["id"] or d["phase"] != "done" or (d.get("progress") or 0) < 1 or not r or d.get("kind") != "show" or not d.get("title_id"):
-                continue
+                return
             tid, h = d["title_id"], d["hash"].lower()
             slots = orphan_slots(tid, r)
             item = {"title_id": tid, "release_name": d["name"], "version": d.get("version"),
@@ -1535,15 +1551,15 @@ data:
             head = f"{show_of(d)} {eps([s['label'] for s in item['pack']])}: «{d['name']}» se marcó fallida y terminó después en qBittorrent"
             base = {"show": show_of(d), "ep": eps([s["label"] for s in item["pack"]]), "title_id": tid, "slots": sorted(slots)}
             if len(slots) != len(r.get("SlotIDs") or []):
-                continue  # a slot no longer listed: leave it to a person
+                return  # a slot no longer listed: leave it to a person
             if all(sl.get("file_id") and sl.get("state") != "needs_a_decision" for _, sl in slots.values()):
                 out[f"orphan:h{h[:12]}"] = {**base, "type": "orphan_done", "why": gb(d.get("size") or 0),
                                             "text": head + ". Todos sus episodios ya tienen fichero: sobra.", "options": [drop]}
-                continue
+                return
             mapping = pack_mapping(item, r)
             if not mapping:
                 out[f"orphan:h{h[:12]}"] = {**base, "type": "orphan_check", "text": head + ". Sus ficheros no casan uno a uno con los episodios.", "options": [drop]}
-                continue
+                return
             try:
                 bad, better = pack_problems(item, mapping, d.get("size"))
                 bad += orphan_language(tid, [m["path"] for m in mapping], probes)
@@ -1559,6 +1575,12 @@ data:
                 note = " No lo importo solo: " + "; ".join(bad[:3]) + "."
             out[f"orphan:h{h[:12]}"] = {**base, "type": "orphan_check" if bad else "orphan_import", "why": d["name"][:60],
                                         "text": head + "." + note, "options": [imp, drop]}
+
+        for d in mine:
+            try:
+                orphan(d)
+            except Exception as e:
+                out[f"orphan:h{(d.get('hash') or '')[:12].lower()}"] = broken(d["name"], e)
 
         # 3b. Dead torrents. HolyArrs leaves the torrent of a failed download in qBittorrent
         # (remove_failed is off), and some torrents have no download at all (id 0). Started
@@ -2171,6 +2193,9 @@ data:
         return "\n\n".join(out) or "No había nada pendiente que hacer en ese mensaje."
 
 
+    CRASH_ALERT = 3  # failed scans in a row before a message; then one a day (48 scans)
+
+
     def main(argv):
         if not argv:
             argv = ["scan"]
@@ -2182,7 +2207,20 @@ data:
             dry = "--dry-run" in argv
             args = [a for a in argv[1:] if a != "--dry-run"]
             if cmd == "scan":
-                out = scan(st, Qbit(), dry)
+                try:
+                    out = scan(st, Qbit(), dry)
+                    st.pop("crashes", None)
+                except Exception as e:
+                    if dry:
+                        raise
+                    st = load()  # drop what the failed scan half changed
+                    n = st["crashes"] = st.get("crashes", 0) + 1
+                    save(st)
+                    if n != CRASH_ALERT and n % 48:
+                        raise
+                    # Exit 0: the cron sends what a good run prints.
+                    print(f"HolyArrs: la revisión lleva {n} fallos seguidos y no está arreglando nada. {type(e).__name__}: {str(e)[:200]}")
+                    return
             elif cmd == "reply" and len(args) == 2:
                 out = reply(st, args[0], args[1], dry, Qbit())
             elif cmd == "list":
