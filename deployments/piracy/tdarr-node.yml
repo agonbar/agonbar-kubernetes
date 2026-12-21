@@ -48,6 +48,9 @@ spec:
                 app: tdarr-node
         spec:
             enableServiceLinks: false
+            # Explicit on purpose: dropping this line leaves the old value in the live object
+            # (the deprecated serviceAccount alias keeps it), and no pod can be created.
+            serviceAccountName: default
             affinity:
                 nodeAffinity:
                     requiredDuringSchedulingIgnoredDuringExecution:
