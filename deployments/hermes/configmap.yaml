@@ -1439,10 +1439,16 @@ data:
                             "show": show_of(it), "ep": span, "why": tag or (orig.group(1) if orig else "")}
             elif reason.startswith("No file in the download matched"):
                 kind, opts, note = "nomatch", [swap], ""
-                targets = {int(m.group(1)) for s in (pack or [it["episode"]]) if (m := re.match(r"S(\d+)E", s["label"]))}
-                other = wrong_season(it["release_name"], it["title"], seasons_of(it["title_id"]), targets)
-                mapping = pack_mapping(it, raw[did]) if did in raw else None
-                if other:
+                movie = not pack and not it.get("episode")
+                targets = set() if movie else {int(m.group(1)) for s in (pack or [it["episode"]]) if (m := re.match(r"S(\d+)E", s["label"]))}
+                other = None if movie else wrong_season(it["release_name"], it["title"], seasons_of(it["title_id"]), targets)
+                mapping = pack_mapping(it, raw[did]) if did in raw and not movie else None
+                files = videos(raw[did]) if did in raw and movie else []
+                if len(files) == 1:  # a movie: a person says if the only video is the right one
+                    opts = [{"label": f"importar igualmente {files[0][1]}",
+                             "calls": [call("POST", "/api/v1/manual-import",
+                                            {"items": [{"path": files[0][0], "slot_id": it["slot_id"], "mode": "copy"}]})]}, swap]
+                elif other:
                     # A release of another season (arc) of the show: importing it would
                     # file the wrong episodes, so swapping is the only fix offered.
                     kind, note = "wrongseries", f" Es de «{other}», no de la temporada {', '.join(map(str, sorted(targets)))}."
@@ -1472,7 +1478,7 @@ data:
                         note = " Cada fichero cae en un episodio distinto y vacío, y las duraciones cuadran."
                     else:
                         note = " No lo importo solo: " + "; ".join(bad[:3]) + "."
-                out[key] = {"type": kind, "text": f"{head}: ningún fichero de «{it['release_name']}» casó con un episodio.{note}",
+                out[key] = {"type": kind, "text": f"{head}: ningún fichero de «{it['release_name']}» casó con {'la película' if movie else 'un episodio'}.{note}",
                             "options": opts, "title_id": it["title_id"], "show": show_of(it), "ep": span,
                             "why": other or (gb(vby[did].get("size") or 0) if kind == "redundant" else ""),
                             "slots": sorted({it["slot_id"], *(it.get("pack_slot_ids") or [])})}
