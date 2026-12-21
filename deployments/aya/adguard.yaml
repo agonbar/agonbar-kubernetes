@@ -2,9 +2,10 @@
 # kube-vip-aya 192.168.1.26:53, el DNS1 que reparte el DHCP del router.
 # Capa ligera: cache y solo AdGuard DNS filter. El filtrado pesado lo hace
 # ovh02 (deployments/dns) y el DNS de Sensei (dns.senseizero.es), a los que se
-# sube por DoT, cada uno con su ClientID, repartiendo carga entre los dos. Si
-# caen ambos, Quad9 por DoT. En claro solo va la busqueda de esos servidores
-# (bootstrap_dns), que incluye el ClientID.
+# sube por DoH, cada uno con su ClientID, repartiendo carga entre los dos. Si
+# caen ambos, Quad9 por DoT. DoH y no DoT porque en DoT el ClientID va en el
+# nombre del servidor y el ISP lo ve. En claro solo va la busqueda de los
+# nombres de los servidores (bootstrap_dns).
 #
 # La config es codigo: el initContainer la renderiza en cada arranque con el
 # Secret adguard (adguard-sealedsecret.yaml, lo genera
@@ -69,8 +70,8 @@ data:
       ipset: []
       local_ptr_upstreams: []
       upstream_dns:
-        - tls://@UPSTREAM_CLIENTID@.dns.${BASE_DOMAIN}
-        - tls://@SENSEI_UPSTREAM_CLIENTID@.dns.senseizero.es
+        - https://dns.${BASE_DOMAIN}/dns-query/@UPSTREAM_CLIENTID@
+        - https://dns.senseizero.es/dns-query/@SENSEI_UPSTREAM_CLIENTID@
       cache_optimistic_answer_ttl: 30s
       cache_optimistic_max_age: 12h
       fastest_timeout: 1s
@@ -231,7 +232,7 @@ spec:
         app: adguard
       annotations:
         # La config se lee al arrancar: cambia la fecha al tocar el ConfigMap.
-        config-rev: "2026-12-21"
+        config-rev: "2026-12-21.2"
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -401,8 +402,7 @@ spec:
 ---
 # Deny por defecto. Entra: DNS desde la red de pods, que incluye el svclb del
 # VIP de LAN (hace SNAT); el panel solo desde Home Assistant (port-forward no
-# pasa por aqui). Sale: kube-dns, DNS de arranque (9.9.9.9), DoT (ovh02,
-# Sensei y Quad9) y 443 para la lista, solo a internet publico.
+# pasa por aqui). Sale: kube-dns, DNS de arranque (9.9.9.9), DoT (Quad9) y 443 para DoH (ovh02 y Sensei) y la lista, solo a internet publico.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
