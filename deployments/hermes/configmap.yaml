@@ -415,7 +415,7 @@ data:
     DIGEST_HOUR = 9           # the daily summary, Europe/Madrid
     DISK_MAX_LIST = 20
     VIDEO = (".mkv", ".mp4", ".avi", ".m4v", ".ts", ".webm")
-    EXTRA = re.compile(r"(?i)(?:^|[\s_.\-\[\(])(?:NC(?:OP|ED)\w*|OP\d*|ED\d*|PV\d*|Preview|Menu|Trailer|Sample|Extras?|Specials?|OVA|OAD|SP\d*)(?=$|[\s_.\-\]\)])")
+    EXTRA = re.compile(r"(?i)(?:^|[\s_.\-\[\(])(?:NC(?:OP|ED)\w*|OP\d*|ED\d*|PV\d*|Preview|Menu|Trailer|Sample|Extras?|Specials?(?![\s_.\-]Edition)|OVA|OAD|SP\d*)(?=$|[\s_.\-\]\)])")
 
     # What the scan does with each case type. Make a type automatic here.
     # auto: fixed at once and listed in the daily summary. ask: one message when the
@@ -990,8 +990,10 @@ data:
     def release_score(item, size):
         """(pick rules name, step rank, points, step) HolyArrs' own name check gives the item's
         release for its title and version, or None when it does not pass the pick rules."""
+        # One Piece's 1,165 episodes take HolyArrs about 6 min to check (2026-12-21); the
+        # cron gives the script an hour.
         status, b = api("POST", "/api/v1/releases/name-check",
-                        {"name": item["release_name"], "title_id": item["title_id"], "size": int(size or 0)})
+                        {"name": item["release_name"], "title_id": item["title_id"], "size": int(size or 0)}, timeout=600)
         if status != 200 or not isinstance(b, dict):
             return None
         copies = b.get("copies") or []
@@ -1015,7 +1017,15 @@ data:
             for e in get(f"/api/v1/titles/{item['title_id']}/episodes?season={season}")["episodes"]:
                 for sl in e.get("slots") or []:
                     eps[sl["id"]] = (e, sl)
+        if any(m["slot_id"] not in eps for m in mapping):  # labels in another episode order (One Piece: absolute)
+            for e in get(f"/api/v1/titles/{item['title_id']}/episodes")["episodes"]:
+                for sl in e.get("slots") or []:
+                    eps.setdefault(sl["id"], (e, sl))
         lengths = probe([m["path"] for m in mapping])
+        # An episode with no runtime in the metadata yet (Scared Rider on 2026-12-21: every
+        # episode 0 min) is measured against the pack's median file instead.
+        durs = sorted(d for d in ((lengths.get(m["path"]) or {}).get("duration", 0) for m in mapping) if d)
+        typical = durs[len(durs) // 2] if len(durs) >= 3 else 0
         bad, worse, better = [], [], []
         for m in list(mapping):
             e, sl = eps.get(m["slot_id"], (None, None))
@@ -1043,7 +1053,7 @@ data:
                         own = ", ".join(names.get(t["trait"], t["trait"]) for t in pts.get("traits") or [])
                         worse.append(f"{pts.get('step')}, {have[1]} puntos" + (f", {own}" if own else ""))
                     worse.append(label)
-            want = (e.get("runtime_minutes") or e.get("runtime") or 0) * 60
+            want = (e.get("runtime_minutes") or e.get("runtime") or 0) * 60 or typical
             got = (lengths.get(m["path"]) or {}).get("duration", 0)
             if not want or not got or abs(got - want) > RUNTIME_SLACK * want:
                 bad.append(f"{label} dura {got / 60:.0f} min y el episodio {want / 60:.0f}")
@@ -1135,6 +1145,14 @@ data:
             return None, f"No pude comprobarlo: {str(e)[:80]}"
 
 
+    def before_digital(tid):
+        """A movie with no digital or disc release yet (Dune: Part Three, in cinemas): no good
+        release can exist, so a ran-out search goes on once a day and is never given up."""
+        t = get(f"/api/v1/titles/{tid}")
+        out = t.get("digital_date") or t.get("physical_date")
+        return t.get("kind") == "movie" and (not out or out > time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+
+
     def broken(what, e):
         return {"type": "broken", "text": f"no pude revisar {what}: fallo del script, {type(e).__name__}: {str(e)[:80]}", "options": []}
 
@@ -1181,11 +1199,20 @@ data:
                 continue  # a pack's episode numbers would not say which season
             season, version = ss[0]["number"], items[0]["version"]
             dls = [d for d in mine if d.get("title_id") == tid]
-            if any(d["id"] and d["phase"] not in ("done", "failed", "needs_a_decision") for d in dls):  # id 0: a torrent left over, not a download
+            rel = (probes.get(f"pack:t{tid}") or {}).get("rel") or {}
+            stuck_slots = {it["slot_id"] for it in items}
+
+            def may_bring(d):  # the pack this steward chose, a download of several files, or one for a stuck episode
+                r = raw.get(d["id"]) or {}
+                return (d["name"] == rel.get("name") or len(videos(r)) > 1 or len(r.get("SlotIDs") or []) > 1
+                        or stuck_slots & set(r.get("SlotIDs") or []))
+            # A single episode still downloading for another slot (Scared Rider E12 on 2026-12-21,
+            # 0 % for hours) does not hold back the files of a pack that is already here.
+            if any(d["id"] and d["phase"] not in ("done", "failed", "needs_a_decision", "import_refused") and may_bring(d)
+                   for d in dls):  # id 0: a torrent left over, not a download
                 handled.update(it["slot_id"] for it in items)
                 # The pack this steward chose waits behind single episodes, most of them dead:
                 # it goes to the head of qBittorrent's queue.
-                rel = (probes.get(f"pack:t{tid}") or {}).get("rel") or {}
                 for d in dls:
                     if d["id"] and d["phase"] == "waiting" and d.get("hash") and d["name"] == rel.get("name"):
                         out[f"packtop:dl{d['id']}"] = {
@@ -1202,7 +1229,7 @@ data:
             label = {sid: f"S{season:02d}E{n:02d}" for n, sid in empty.items()}
             show = show_of(items[0])
             found = False
-            for d in sorted((d for d in dls if d["phase"] in ("done", "needs_a_decision") and d["id"] in raw), key=lambda d: -(d.get("size") or 0)):
+            for d in sorted((d for d in dls if d["phase"] in ("done", "needs_a_decision", "import_refused") and d["id"] in raw), key=lambda d: -(d.get("size") or 0)):
                 by_ep = {}
                 for path, base, _ in videos(raw[d["id"]]):
                     e = ep_of(base)
@@ -1378,7 +1405,7 @@ data:
             head = f"{show_of(it)} {label}".strip()
             base = {"show": show_of(it), "ep": label, "title_id": it["title_id"], "slots": [sid]}
             days = (now - r["since"]) / DAY
-            if days >= RAN_OUT_DAYS:
+            if days >= RAN_OUT_DAYS and not (not label and before_digital(it["title_id"])):
                 out[f"ranout:stop:s{sid}"] = {
                     **base, "type": "ran_out_stop", "why": f"{days:.0f} días",
                     "text": f"{head}: sin release que valga desde hace {days:.0f} días ({r['tries']} búsquedas más). Dejo de buscarlo.",
