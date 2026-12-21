@@ -402,7 +402,9 @@ spec:
 ---
 # Deny por defecto. Entra: DNS desde la red de pods, que incluye el svclb del
 # VIP de LAN (hace SNAT); el panel solo desde Home Assistant (port-forward no
-# pasa por aqui). Sale: kube-dns, DNS de arranque (9.9.9.9), DoT (Quad9) y 443 para DoH (ovh02 y Sensei) y la lista, solo a internet publico.
+# pasa por aqui). Sale: kube-dns, DNS de arranque (9.9.9.9), DoT (Quad9) y 443
+# para DoH (Sensei) y la lista, solo a internet publico. El DoH de ovh02 va a la
+# IP del LoadBalancer de Traefik: kube-proxy lo desvia al pod, de ahi su regla.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -437,6 +439,15 @@ spec:
       ports:
         - {port: 53, protocol: UDP}
         - {port: 53, protocol: TCP}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - {port: 8443, protocol: TCP}
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
