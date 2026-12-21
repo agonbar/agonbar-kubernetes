@@ -1,8 +1,8 @@
 # Strata (the name stays, so do strata.senseizero.lan, the Service and the key):
 # since 2026-12-16 it is NInfer (github.com/iamwavecut/ninfer-all) with Qwen4-35B-A3B
-# dealignai + Multilingual Fix on ISTA's GSQ-RCO IQ3_S, the winner of ADR-8 (uncensored,
-# no CJK leaks in long Spanish sessions, same quality as stock Qwen4). Same NInfer image
-# as work-vm-00's llm-prod. A2000 12 GB: 1 context of 262144, experts in pinned host RAM
+# (ISTA's GSQ-RCO IQ3_S), the same model file and NInfer image as work-vm-00's llm-prod.
+# From 2026-12-16 to 2026-12-21 it served the uncensored winner of ADR-8 (dealignai +
+# Multilingual Fix), dropped because it loops in long generations. A2000 12 GB: 1 context of 262144, experts in pinned host RAM
 # (k3s runs with LimitMEMLOCK=infinity), MTP, text only. Model files on the node's root
 # SSD, /var/lib/strata-ssd/ninfer (the model and the Q8_0 n-gram table).
 # The model answers to qwen4-35b-a3b and to the names clients already send: work-vm-00's
@@ -137,7 +137,7 @@ metadata:
 data:
   models.ini: |
     [qwen4-35b-a3b]
-    model = /models/Qwen4-35B-A3B-dealignai-mfix-IQ3_S-ninfer-v3.ninfer
+    model = /models/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-ninfer-v3.ninfer
     alias = swift-1.5-heretic-v2-iq3_s-85g, local, gemma-4-12b, gemma-4-12b-00, swift-1.5-27b, swift-1.5-27b-nothink, swift-1.5-27b-work-vm-00
     load-on-startup = true
     ngram-table = /models/Qwen4-35B-A3B-ngram-table-Q8_0-ninfer-v3.ninfer
