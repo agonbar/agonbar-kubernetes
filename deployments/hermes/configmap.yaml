@@ -457,6 +457,7 @@ data:
         "ran_out_stop": "auto",     # still ran out after RAN_OUT_DAYS: stop looking (that episode, or the movie's Version)
         "series_pack": "auto",      # still ran out, show of several seasons, no season pack: choose the refused whole-series pack (series_pack_multi)
         "pack_top": "auto",         # the pack ran_out_pack chose waits in qBittorrent's queue: put it first
+        "queue_top": "auto",        # idle torrents hold qBittorrent's active slots: move waiting ones with seeds ahead
         "dead_torrents": "auto",    # torrents at 0 % for a day with no live download: delete (frees qBittorrent active slots)
         "orphan_import": "auto",    # a failed download's torrent finished later: import its files 1:1 into the empty slots, then delete it
         "orphan_check": "ask",      # same, but mapping, length, score or audio language check failed
@@ -464,7 +465,7 @@ data:
     }
 
     SUPERSEDE = {"paused", "held_lang_ok", "held_lang_better", "held_lang_wrong", "pack_ok", "pack_better", "wrongseries", "redundant", "stalled_partial", "disk"}
-    RECUR_OK = {"paused", "disk", "dead_torrents"}  # auto again when the case comes back; other types ask the second time
+    RECUR_OK = {"paused", "disk", "dead_torrents", "queue_top"}  # auto again when the case comes back; other types ask the second time
     FAMILY = {"held_retry": "held"}  # changing within a family is not news: no new question
     SWAP_TYPES = {"wrongseries", "wrongseries_dl"}
     SWAPS_PER_SLOT_DAY = 3   # past this many automatic swaps of one slot in 24 h, ask: something keeps choosing badly
@@ -889,6 +890,8 @@ data:
 
 
     DEAD_STATES = {"stalledDL", "metaDL"}
+    QUEUE_IDLE_S = 3600   # an active torrent with no traffic for this long gives up its place (4b)
+    QUEUE_SEEDS = 5       # a waiting torrent with this many seeds goes ahead even if tried before
 
 
     def dead_owner_ok(d):
@@ -1671,6 +1674,28 @@ data:
                 "text": f"{what(d)}: pausada en qBittorrent al {pct(d.get('progress'))}{blocked} («{d['name']}»)",
                 "options": [{"label": "reanudarla", "calls": [call("POST", f"/api/v1/downloads/{d['id']}/resume")]}]}
 
+        # 4b. qBittorrent runs max_active_torrents (40) at most, and one without seeds keeps its
+        # place for good (2026-12-21: 34 idle ones held back 42, some with 500 seeds). Move
+        # ahead the waiting ones with seeds, or never tried, one per idle place and only while
+        # they fit on the SSD. The idle ones fall back in the queue; nothing is deleted.
+        tors = qb.get("/api/v2/torrents/info")
+        idle = [t for t in tors if t["state"] in DEAD_STATES and time.time() - max(t["last_activity"], t["added_on"]) > QUEUE_IDLE_S]
+        space = free + freed - RESUME_FLOOR_GB * 1e9 - sum(t["size"] * (1 - t["progress"]) for t in tors if t["state"] == "downloading" and t["dlspeed"] > 20000)
+        waiting = [(t, downer[t["hash"].lower()]) for t in tors if t["state"] == "queuedDL" and t["hash"].lower() in downer]
+        waiting = [(t, d) for t, d in waiting if d["id"] and f"wrong:{dkey(d)}" not in out
+                   and (t["num_complete"] >= QUEUE_SEEDS or t["time_active"] < 600)]
+        ahead = []
+        for t, d in sorted(waiting, key=lambda x: (x[0]["num_complete"] < QUEUE_SEEDS, left(x[1]))):
+            if len(ahead) < len(idle) and left(d) <= space:
+                space -= left(d)
+                ahead.append(t)
+        if ahead:
+            out["queue:top"] = {
+                "type": "queue_top", "show": "qBittorrent", "ep": "", "why": f"{len(ahead)} descargas adelantadas a {len(idle)} paradas",
+                "text": f"{len(idle)} torrents parados ocupan los huecos activos de qBittorrent y {len(waiting)} esperan detrás",
+                "options": [{"label": f"adelantar {len(ahead)}: " + "; ".join(t["name"][:50] for t in ahead[:10]),
+                             "calls": [call("POST", "/api/v2/torrents/topPrio", {"hash": t["hash"].lower()}, "qbit") for t in reversed(ahead)]}]}
+
         # 5. Health checks that are not ok, keyed by check (not state) so a warning that
         # turns into an error is the same case.
         for c in get("/api/v1/health/checks")["checks"]:
@@ -1887,6 +1912,7 @@ data:
         "ran_out_pack": "sin releases que valgan, bajo el pack «{why}»",
         "pack_extract": "importados del pack «{why}»",
         "dead_torrents": "borrados {why}",
+        "queue_top": "{why}",
         "orphan_import": "fallida que terminó después, importada «{why}»",
         "orphan_done": "fallida que terminó después y sobraba, borrada ({why})",
         "pack_top": "pack «{why}» el primero de la cola",
