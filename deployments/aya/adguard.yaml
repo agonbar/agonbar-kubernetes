@@ -3,7 +3,8 @@
 # Capa ligera: cache y solo AdGuard DNS filter. El filtrado pesado lo hace
 # ovh02 (deployments/dns) y el DNS de Sensei (dns.senseizero.es), a los que se
 # sube por DoT, cada uno con su ClientID, repartiendo carga entre los dos. Si
-# caen ambos, Quad9 por DoT. Nada sale en claro hacia el ISP.
+# caen ambos, Quad9 por DoT. En claro solo va la busqueda de esos servidores
+# (bootstrap_dns), que incluye el ClientID.
 #
 # La config es codigo: el initContainer la renderiza en cada arranque con el
 # Secret adguard (adguard-sealedsecret.yaml, lo genera
@@ -87,7 +88,8 @@ data:
       anonymize_client_ip: false
       bootstrap_prefer_ipv6: false
       cache_enabled: true
-      cache_optimistic: false
+      # Responde al momento con lo caducado (max 12h) y lo refresca por detras.
+      cache_optimistic: true
       enable_dnssec: true
       handle_ddr: false
       hostsfile_enabled: false
