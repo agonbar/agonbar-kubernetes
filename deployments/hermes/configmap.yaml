@@ -436,6 +436,8 @@ data:
         "held_lang_better": "auto", # same, the slot holds a file and the release scores more points: import replacing it
         "held_lang_wrong": "auto",  # held, and whisper surely hears another language: no original audio, swap
         "nomatch": "ask",           # no file matched an episode
+        "movie_ok": "auto",         # a movie no file matched, but name, year, length and original audio fit: import
+        "movie_wrong": "auto",      # same, and the length or the audio says it is not the movie: swap
         "pack_ok": "auto",          # no match, but every file maps 1:1 to an empty slot, lengths fit: import
         "pack_better": "auto",      # same, and each file it replaces scores fewer points than the release: import
         "wrongseries": "auto",      # the release is another season (arc) of the show: swap (loop guard below)
@@ -464,7 +466,7 @@ data:
         "orphan_done": "auto",      # same, and every slot of it already holds a file: delete the torrent
     }
 
-    SUPERSEDE = {"paused", "held_lang_ok", "held_lang_better", "held_lang_wrong", "pack_ok", "pack_better", "wrongseries", "redundant", "stalled_partial", "disk"}
+    SUPERSEDE = {"paused", "movie_ok", "movie_wrong", "held_lang_ok", "held_lang_better", "held_lang_wrong", "pack_ok", "pack_better", "wrongseries", "redundant", "stalled_partial", "disk"}
     RECUR_OK = {"paused", "disk", "dead_torrents", "queue_top"}  # auto again when the case comes back; other types ask the second time
     FAMILY = {"held_retry": "held"}  # changing within a family is not news: no new question
     SWAP_TYPES = {"wrongseries", "wrongseries_dl"}
@@ -644,6 +646,7 @@ data:
     WHISPER = os.environ.get("STEWARD_WHISPER", "http://work-vm-00:8911/v1/audio/transcriptions")
     LANG_SURE = 0.85      # one sample this sure decides
     LANG_AGREE = 0.6      # two samples that agree decide when each is this sure, or one is LANG_SURE
+    MOVIE_SLACK = 0.15    # same for a movie: cuts differ by some minutes
     RUNTIME_SLACK = 0.3   # a pack file's length may differ this much from the episode runtime
 
 
@@ -1109,6 +1112,29 @@ data:
         return []
 
 
+    def movie_file(it, f, cache):
+        """Is the only video of a download the movie it is for? ("ok", why): its name starts with
+        one of the title's names and has the year, the length fits and the original audio is there.
+        ("wrong", why): the length or the tagged audio says no. (None, why): a person decides."""
+        try:
+            path, base, _ = f
+            t = get(f"/api/v1/titles/{it['title_id']}")
+            name = norm(base.rsplit(".", 1)[0])
+            if not any(name.startswith(n + " ") for n in title_names(t)) or str(it["year"]) not in name.split():
+                return None, "El nombre del fichero no dice que sea ella"
+            want, got = t.get("runtime_minutes") or 0, (probe([path]).get(path) or {}).get("duration", 0) / 60
+            if not want or not got:
+                return None, "No pude comparar la duración"
+            if abs(got - want) > MOVIE_SLACK * want:
+                return "wrong", f"Dura {got:.0f} min y la película {want}"
+            bad = orphan_language(it["title_id"], [path], cache)
+            if bad:
+                return ("wrong" if "no trae audio" in bad[0] else None), bad[0]
+            return "ok", f"Nombre, año, duración ({got:.0f} de {want} min) y audio original cuadran"
+        except Exception as e:
+            return None, f"No pude comprobarlo: {str(e)[:80]}"
+
+
     def broken(what, e):
         return {"type": "broken", "text": f"no pude revisar {what}: fallo del script, {type(e).__name__}: {str(e)[:80]}", "options": []}
 
@@ -1455,10 +1481,16 @@ data:
                 other = None if movie else wrong_season(it["release_name"], it["title"], seasons_of(it["title_id"]), targets)
                 mapping = pack_mapping(it, raw[did]) if did in raw and not movie else None
                 files = videos(raw[did]) if did in raw and movie else []
-                if len(files) == 1:  # a movie: a person says if the only video is the right one
+                if len(files) == 1:
                     opts = [{"label": f"importar igualmente {files[0][1]}",
                              "calls": [call("POST", "/api/v1/manual-import",
                                             {"items": [{"path": files[0][0], "slot_id": it["slot_id"], "mode": "copy"}]})]}, swap]
+                    verdict, why2 = movie_file(it, files[0], probes)
+                    note = f" {why2}."
+                    if verdict == "ok" and not it.get("has_copy"):
+                        kind = "movie_ok"
+                    elif verdict == "wrong":
+                        kind, opts = "movie_wrong", [swap]
                 elif other:
                     # A release of another season (arc) of the show: importing it would
                     # file the wrong episodes, so swapping is the only fix offered.
@@ -1903,6 +1935,8 @@ data:
         "held_lang_better": "importado, sustituye un fichero con menos puntos ({why})",
         "held_lang_wrong": "sin audio original ({why}), busco otra versión",
         "pack_ok": "pack importado",
+        "movie_ok": "importada, el fichero es la película",
+        "movie_wrong": "el fichero no era la película, busco otra versión",
         "pack_better": "pack importado, sustituye ficheros con menos puntos",
         "stalled_partial": "parada un día sin avanzar, busco otra versión",
         "disk": "borrados {why}",
