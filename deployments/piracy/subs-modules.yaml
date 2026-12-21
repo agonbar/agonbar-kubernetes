@@ -1,0 +1,75 @@
+# Subtitle modules of holyarrs-subs-ai (ADR-24) for the models that have no llm-worker.
+# Each one claims jobs from subs-broker, like the module llm-worker runs on work-vm-00, and
+# takes none while its model does not answer. Same off-peak hours as work-vm-00.
+# strata: kubernetes-10's Qwen4, behind every other client (batch priority).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: subs-module-strata
+  namespace: piracy
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: subs-module-strata}
+  template:
+    metadata:
+      labels: {app: subs-module-strata}
+    spec:
+      imagePullSecrets:
+        - name: astrolibro-registry
+      nodeSelector: {kubernetes.io/hostname: kubernetes-10}
+      containers:
+        - name: module
+          image: gitea.adriangonzalezbarbosa.eu/agonbar/holyarrs-subs-ai:0.3.3
+          args: [module]
+          env:
+            - {name: LLM_URL, value: "http://strata.strata.svc.cluster.local:8080/v1"}
+            - {name: LLM_HEADER, value: "X-Strata-Priority: batch"}
+            - {name: MODULE_HOURS, value: "mon-fri 19:00-07:00; sat,sun 00:00-24:00"}
+            - {name: MODULE_TZ, value: Europe/Madrid}
+            - {name: SUBS_MIN_WINDOW, value: 90m}
+            - {name: SUBS_BROKER_URL, value: "http://subs-broker.piracy.svc.cluster.local"}
+          envFrom:
+            - secretRef: {name: subs-broker-token}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 256Mi}
+---
+# itx: Qwen4 on itx-kyoma (Windows, over the tailnet). One context and no priorities there, so
+# another request waits for the chunk in hand. LLM_KEY in subs-itx-key is work-vm-00's llm-api-key.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: subs-module-itx
+  namespace: piracy
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: subs-module-itx}
+  template:
+    metadata:
+      labels: {app: subs-module-itx}
+    spec:
+      imagePullSecrets:
+        - name: astrolibro-registry
+      nodeSelector: {kubernetes.io/hostname: nas02-k3s}
+      containers:
+        - name: module
+          image: gitea.adriangonzalezbarbosa.eu/agonbar/holyarrs-subs-ai:0.3.3
+          args: [module]
+          env:
+            - {name: LLM_URL, value: "http://100.72.0.76:8080/v1"}
+            - {name: MODULE_HOURS, value: "mon-fri 19:00-07:00; sat,sun 00:00-24:00"}
+            - {name: MODULE_TZ, value: Europe/Madrid}
+            - {name: SUBS_MIN_WINDOW, value: 90m}
+            - {name: SUBS_BROKER_URL, value: "http://subs-broker.piracy.svc.cluster.local"}
+          envFrom:
+            - secretRef: {name: subs-broker-token}
+            - secretRef: {name: subs-itx-key}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 256Mi}
