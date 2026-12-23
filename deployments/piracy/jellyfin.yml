@@ -213,6 +213,7 @@ metadata:
   namespace: piracy
 spec:
   type: LoadBalancer
+  allocateLoadBalancerNodePorts: false
   ports:
     - name: jellyfin-http
       protocol: TCP

@@ -150,6 +150,7 @@ metadata:
   namespace: immich
 spec:
   type: LoadBalancer
+  allocateLoadBalancerNodePorts: false
   selector:
     app: server 
   ports:

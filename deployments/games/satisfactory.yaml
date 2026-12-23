@@ -70,6 +70,7 @@ metadata:
   namespace: games
 spec:
   type: LoadBalancer
+  allocateLoadBalancerNodePorts: false
 
   selector:
     app: satisfactory

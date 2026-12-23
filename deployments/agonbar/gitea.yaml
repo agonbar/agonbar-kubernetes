@@ -92,6 +92,7 @@ metadata:
   namespace: agonbar
 spec:
   type: LoadBalancer
+  allocateLoadBalancerNodePorts: false
 
   selector:
     app: gitea

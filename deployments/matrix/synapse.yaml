@@ -102,6 +102,7 @@ metadata:
   namespace: matrix
 spec:
   type: LoadBalancer
+  allocateLoadBalancerNodePorts: false
 
   selector:
     app: synapse

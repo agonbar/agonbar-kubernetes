@@ -72,6 +72,7 @@ metadata:
   namespace: agonbar
 spec:
   type: LoadBalancer
+  allocateLoadBalancerNodePorts: false
   ports:
     - name: ts6-voice
       protocol: UDP

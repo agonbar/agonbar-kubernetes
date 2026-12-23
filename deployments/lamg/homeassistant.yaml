@@ -151,6 +151,7 @@ metadata:
     svccontroller.k3s.cattle.io/lbpool: lamg
 spec:
   type: LoadBalancer
+  allocateLoadBalancerNodePorts: false
   selector:
     app: homeassistant
   ports:

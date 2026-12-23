@@ -143,6 +143,7 @@ metadata:
   namespace: lamg
 spec:
   type: LoadBalancer
+  allocateLoadBalancerNodePorts: false
   ports:
     - name: plex-1
       protocol: TCP

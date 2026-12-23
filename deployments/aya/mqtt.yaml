@@ -97,6 +97,7 @@ metadata:
     svccontroller.k3s.cattle.io/tolerations: '[{"key":"dedicated","operator":"Equal","value":"media","effect":"NoSchedule"}]'
 spec:
   type: LoadBalancer
+  allocateLoadBalancerNodePorts: false
   ports:
     - name: mqtt
       protocol: TCP

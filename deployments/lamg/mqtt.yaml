@@ -93,6 +93,7 @@ metadata:
     svccontroller.k3s.cattle.io/lbpool: lamg
 spec:
   type: LoadBalancer
+  allocateLoadBalancerNodePorts: false
   ports:
     - name: mqtt
       protocol: TCP

@@ -112,6 +112,7 @@ metadata:
   namespace: games
 spec:
   type: LoadBalancer
+  allocateLoadBalancerNodePorts: false
   ports:
     - name: factorio
       protocol: UDP
