@@ -1,3 +1,33 @@
+# The image's default server plus the Matrix delegation: it tells other servers
+# that the homeserver of this domain is behind Traefik on 443, not on :8448.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web-adrian-nginx
+  namespace: agonbar
+data:
+  default.conf: |
+    server {
+        listen 80;
+        listen [::]:80;
+        server_name localhost;
+
+        location / {
+            root /usr/share/nginx/html;
+            index index.html index.htm;
+        }
+
+        location = /.well-known/matrix/server {
+            default_type application/json;
+            return 200 '{"m.server": "matrix.${BASE_DOMAIN}:443"}';
+        }
+
+        error_page 500 502 503 504 /50x.html;
+        location = /50x.html {
+            root /usr/share/nginx/html;
+        }
+    }
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -31,6 +61,9 @@ spec:
             - name: web-adrian
               mountPath: /usr/share/nginx/html
               readOnly: true
+            - name: nginx
+              mountPath: /etc/nginx/conf.d
+              readOnly: true
           resources:
             requests:
               cpu: 5m
@@ -48,6 +81,9 @@ spec:
         hostPath:
           path: /var/www/${BASE_DOMAIN}/html/
           type: Directory
+      - name: nginx
+        configMap:
+          name: web-adrian-nginx
       nodeSelector:
         kubernetes.io/hostname: "ovh02"
       imagePullSecrets:
