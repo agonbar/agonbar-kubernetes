@@ -107,7 +107,7 @@ spec:
             - name: NODE_ENV
               value: production
             - name: FLAG_DISABLE_SIGNUPS
-              value: "false"
+              value: "true"
 
             # Database
             - name: DATABASE_URL

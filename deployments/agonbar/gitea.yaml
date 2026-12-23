@@ -30,6 +30,12 @@ spec:
               value: '1000'
             - name: FORGEJO__service__DISABLE_REGISTRATION
               value: 'true'
+            # OpenID sign-up ignores DISABLE_REGISTRATION: bots made three
+            # accounts through it (2026-11-19 to 2026-12-23).
+            - name: FORGEJO__openid__ENABLE_OPENID_SIGNIN
+              value: 'false'
+            - name: FORGEJO__openid__ENABLE_OPENID_SIGNUP
+              value: 'false'
             # Every repo is private, no exceptions: a public one leaked live
             # Sonarr/Bazarr keys from its history (2026-11-23).
             - name: FORGEJO__repository__FORCE_PRIVATE
