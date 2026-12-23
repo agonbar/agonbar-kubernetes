@@ -439,6 +439,8 @@ data:
         "held_lang_ok": "auto",     # held, but whisper hears the show's original language: import
         "held_lang_better": "auto", # same, the slot holds a file and the release scores more points: import replacing it
         "held_lang_wrong": "auto",  # held, and whisper surely hears another language: no original audio, swap
+        "held_nosubs": "auto",      # held, and no Spanish dub nor text (or Spanish image) subtitles: no use to us, swap
+        "held_subs_ok": "auto",     # held for image-only subtitles, and they are Spanish: import
         "nomatch": "ask",           # no file matched an episode
         "movie_ok": "auto",         # a movie no file matched, but name, year, length and original audio fit: import
         "movie_wrong": "auto",      # same, and the length or the audio says it is not the movie: swap
@@ -470,7 +472,7 @@ data:
         "orphan_done": "auto",      # same, and every slot of it already holds a file: delete the torrent
     }
 
-    SUPERSEDE = {"paused", "movie_ok", "movie_wrong", "held_lang_ok", "held_lang_better", "held_lang_wrong", "pack_ok", "pack_better", "wrongseries", "redundant", "stalled_partial", "disk"}
+    SUPERSEDE = {"paused", "movie_ok", "movie_wrong", "held_lang_ok", "held_lang_better", "held_lang_wrong", "held_nosubs", "held_subs_ok", "pack_ok", "pack_better", "wrongseries", "redundant", "stalled_partial", "disk"}
     RECUR_OK = {"paused", "disk", "dead_torrents", "queue_top"}  # auto again when the case comes back; other types ask the second time
     FAMILY = {"held_retry": "held"}  # changing within a family is not news: no new question
     SWAP_TYPES = {"wrongseries", "wrongseries_dl"}
@@ -666,20 +668,43 @@ data:
 
 
     def probe(paths):
-        """path -> {duration, audio: [language tags]} for each file, in one exec."""
-        out = kexec("while IFS= read -r f; do printf '%s\\t' \"$f\"; ffprobe -v error -show_entries "
-                    "format=duration:stream=codec_type:stream_tags=language -of json \"$f\" | tr -d '\\n'; echo; done",
+        """path -> {duration, audio: [language tags], subs: [(codec, language tag)], sidecar: bool}
+        for each file, in one exec. sidecar: a text subtitle file named like the video next to it,
+        or any in a Subs folder beside it (the import-check counts those too)."""
+        out = kexec("while IFS= read -r f; do d=$(dirname \"$f\"); printf '%s\\t' \"$f\"; ffprobe -v error -show_entries "
+                    "format=duration:stream=codec_type,codec_name:stream_tags=language -of json \"$f\" | tr -d '\\n\\t'; printf '\\t'; "
+                    "ls -1 \"$d\" 2>/dev/null | grep -iE '\\.(srt|ass|ssa|vtt)$' | tr '\\n' '|'; printf '\\t'; "
+                    "find \"$d/Subs\" \"$d/subs\" -type f 2>/dev/null | grep -ciE '\\.(srt|ass|ssa|vtt)$' || true; done",
                     ("\n".join(paths) + "\n").encode())
         res = {}
         for line in out.decode(errors="replace").splitlines():
-            path, _, js = line.partition("\t")
+            path, js, loose, in_subs = (line.split("\t") + ["", "", ""])[:4]
             try:
                 d = json.loads(js)
             except ValueError:
                 continue
+            streams = d.get("streams", [])
+            stem = path.rsplit("/", 1)[-1].rsplit(".", 1)[0].lower()
             res[path] = {"duration": float(d.get("format", {}).get("duration") or 0),
-                         "audio": [(s.get("tags") or {}).get("language", "") for s in d.get("streams", []) if s.get("codec_type") == "audio"]}
+                         "audio": [(s.get("tags") or {}).get("language", "") for s in streams if s.get("codec_type") == "audio"],
+                         "subs": [(s.get("codec_name", ""), (s.get("tags") or {}).get("language", "")) for s in streams if s.get("codec_type") == "subtitle"],
+                         "sidecar": any(n.lower().startswith(stem) for n in loose.split("|") if n) or in_subs.strip() not in ("", "0")}
         return res
+
+
+    TEXT_SUBS = {"subrip", "ass", "ssa", "webvtt", "mov_text", "text"}
+
+
+    def subs_problem(pr, orig):
+        """Why a file is no use to us, under the import-check's subtitle rule (tracks.go wanted()),
+        or None: a show not originally in Spanish and without a Spanish dub needs a text subtitle
+        track, inside or beside the file, for the translator. Spanish image subtitles (PGS) are
+        watchable as they are, so they also do (the import-check leaves those to review)."""
+        if not orig or orig == "es" or any(a in ("spa", "es") for a in pr["audio"]):
+            return None
+        if pr.get("sidecar") or any(c in TEXT_SUBS for c, _ in pr["subs"]) or any(l in ("spa", "es") for _, l in pr["subs"]):
+            return None
+        return "sin audio español y solo subtítulos de imagen" if pr["subs"] else "sin audio español ni subtítulos"
 
 
     def spoken(path, start):
@@ -1033,6 +1058,7 @@ data:
                 for sl in e.get("slots") or []:
                     eps.setdefault(sl["id"], (e, sl))
         lengths = probe([m["path"] for m in mapping])
+        orig = get(f"/api/v1/titles/{item['title_id']}").get("original_language") or ""
         # An episode with no runtime in the metadata yet (Scared Rider on 2026-12-21: every
         # episode 0 min) is measured against the pack's median file instead.
         durs = sorted(d for d in ((lengths.get(m["path"]) or {}).get("duration", 0) for m in mapping) if d)
@@ -1068,6 +1094,9 @@ data:
             got = (lengths.get(m["path"]) or {}).get("duration", 0)
             if not want or not got or abs(got - want) > RUNTIME_SLACK * want:
                 bad.append(f"{label} dura {got / 60:.0f} min y el episodio {want / 60:.0f}")
+            pr = lengths.get(m["path"])
+            if pr and (nosub := subs_problem(pr, orig)):
+                bad.append(f"{label} {nosub}")
         if worse:
             bad.insert(0, f"sustituiría {len(worse) - 1} ficheros que ya están con tantos o más puntos (el primero: {worse[0]})")
         return bad, better
@@ -1143,7 +1172,8 @@ data:
             name = norm(base.rsplit(".", 1)[0])
             if not any(name.startswith(n + " ") for n in title_names(t)) or str(it["year"]) not in name.split():
                 return None, "El nombre del fichero no dice que sea ella"
-            want, got = t.get("runtime_minutes") or 0, (probe([path]).get(path) or {}).get("duration", 0) / 60
+            pr = probe([path]).get(path) or {}
+            want, got = t.get("runtime_minutes") or 0, pr.get("duration", 0) / 60
             if not want or not got:
                 return None, "No pude comparar la duración"
             if abs(got - want) > MOVIE_SLACK * want:
@@ -1151,6 +1181,9 @@ data:
             bad = orphan_language(it["title_id"], [path], cache)
             if bad:
                 return ("wrong" if "no trae audio" in bad[0] else None), bad[0]
+            nosub = subs_problem(pr, t.get("original_language") or "")
+            if nosub:
+                return "wrong", nosub[0].upper() + nosub[1:]
             return "ok", f"Nombre, año, duración ({got:.0f} de {want} min) y audio original cuadran"
         except Exception as e:
             return None, f"No pude comprobarlo: {str(e)[:80]}"
@@ -1540,6 +1573,9 @@ data:
                                         kind, note = "held", note + " No lo importo solo: " + "; ".join(bad[:3]) + "."
                                     elif better:
                                         note += " Al importar " + better_note(better) + "."
+                                elif nosub := subs_problem(pr, orig.group(1)):
+                                    kind, opts, tag = "held_nosubs", [swap], nosub
+                                    note += f" Pero llega {nosub}."
                                 elif it.get("has_copy"):
                                     # HolyArrs refuses a plain import into a slot that holds a file
                                     # (207 "already has a file"): replace it only when the release
@@ -1567,6 +1603,31 @@ data:
                                 note += f" Sin audio original ({orig.group(1)})."
                     except Exception as e:  # pod or whisper away: retried quietly (WAIT), then a person decides
                         kind, note = "held_retry", f" (no pude comprobar el audio: {str(e)[:80]})"
+                elif imp and orig and "subtítulos de imagen" in why:
+                    # Only image subtitles and no Castilian dub. Spanish ones are watchable as
+                    # they are: import (subs_problem). Any other language is no use to the
+                    # translator: a single file swaps; a pack, or a slot that holds a file,
+                    # stays a review.
+                    try:
+                        if pack:
+                            bad, better = pack_problems(it, mapping, (vby.get(did) or {}).get("size"))
+                            if bad:
+                                note = " No lo importo solo: " + "; ".join(bad[:3]) + "."
+                            else:
+                                kind, note = "held_subs_ok", " Sus subtítulos de imagen están en español."
+                                if better:
+                                    note += " Al importar " + better_note(better) + "."
+                        elif not it.get("has_copy"):
+                            path = mapping[0]["path"]
+                            pr = probe([path]).get(path)
+                            if pr:
+                                nosub = subs_problem(pr, orig.group(1))
+                                if nosub:
+                                    kind, opts, tag = "held_nosubs", [swap], nosub
+                                else:
+                                    kind, note = "held_subs_ok", " Sus subtítulos de imagen están en español."
+                    except Exception as e:
+                        kind, note = "held_retry", f" (no pude comprobar los subtítulos: {str(e)[:80]})"
                 out[key] = {"type": kind, "text": f"{head}: retenido por el import-check ({why}).{note}", "options": opts,
                             "show": show_of(it), "ep": span, "why": tag or (orig.group(1) if orig else "")}
             elif reason.startswith("No file in the download matched"):
@@ -2041,6 +2102,8 @@ data:
         "held_lang_ok": "importado, Whisper oye el audio original ({why})",
         "held_lang_better": "importado, sustituye un fichero con menos puntos ({why})",
         "held_lang_wrong": "sin audio original ({why}), busco otra versión",
+        "held_nosubs": "{why}, busco otra versión",
+        "held_subs_ok": "importado, sus subtítulos de imagen están en español",
         "pack_ok": "pack importado",
         "movie_ok": "importada, el fichero es la película",
         "movie_wrong": "el fichero no era la película, busco otra versión",
