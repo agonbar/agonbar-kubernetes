@@ -413,6 +413,7 @@ data:
     RAN_OUT_DAYS = 7          # a ran-out episode or movie is searched again once a day; after this long it stops looking
     RAN_OUT_KEEP_S = 3 * DAY  # a slot out of ran_out this long (found a release) starts its clock again
     DIGEST_HOUR = 9           # the daily summary, Europe/Madrid
+    UPGRADES_PER_DAY = 10     # episodes under 1080p searched for a better copy each day (upgrade_hunt)
     DISK_MAX_LIST = 20
     VIDEO = (".mkv", ".mp4", ".avi", ".m4v", ".ts", ".webm")
     EXTRA = re.compile(r"(?i)(?:^|[\s_.\-\[\(])(?:NC(?:OP|ED)\w*|OP\d*|ED\d*|PV\d*|Preview|Menu|Trailer|Sample|Extras?|Specials?(?![\s_.\-]Edition)|OVA|OAD|SP\d*)(?=$|[\s_.\-\]\)])")
@@ -2124,10 +2125,47 @@ data:
         return "\n\n".join(parts)
 
 
+    def upgrade_hunt(st, dry, now):
+        """HolyArrs' daily missing search leaves better copies out (missing_search_better
+        off), so the missing episodes get its whole quota. This searches a few episodes
+        under 1080p a day, the ones searched longest ago first. 1080p and up are left alone."""
+        h = st.setdefault("upgrades", {})
+        day = datetime.now(ZoneInfo("Europe/Madrid")).date().isoformat()
+        if h.get("day") == day:
+            return []
+        last = h.setdefault("last", {})  # slot id -> when this hunt last searched it
+        cand = []
+        for t in get("/api/v1/titles?kind=show")["titles"]:
+            seasons = [s for s in (t.get("show") or {}).get("seasons", []) if s["number"]]
+            if t["kind"] != "show" or not sum(s["better_wanted"] for s in seasons) or not sum(s["kept"] for s in seasons):
+                continue
+            low = {f["ID"] for f in get(f"/api/v1/titles/{t['id']}/copies")["files"]
+                   if ((f.get("Quality") or {}).get("resolution") or 0) < 1080}
+            if not low:
+                continue
+            cand += [(last.get(str(s["id"]), 0), t["id"], s["id"])
+                     for e in get(f"/api/v1/titles/{t['id']}/episodes")["episodes"] if e["season"]
+                     for s in e["slots"] if s["state"] == "better_wanted" and s.get("file_id") in low]
+        picked = sorted(cand)[:UPGRADES_PER_DAY]
+        if dry:
+            return picked
+        for _, tid, sid in picked:
+            status, _ = api("POST", f"/api/v1/titles/{tid}/search", {"slot_id": sid})
+            if status == 202:
+                last[str(sid)] = now
+        live = {str(c[2]) for c in cand}
+        h.update(day=day, last={k: v for k, v in last.items() if k in live}, low=len(cand))
+        return picked
+
+
     def scan(st, qb, dry=False):
         """One pass. Fixes the auto cases, asks once about a new case that needs a person,
         and once a day (DIGEST_HOUR) sends the summary. Prints only when there is news."""
         now = time.time()
+        try:
+            upgrade_hunt(st, dry, now)
+        except Exception as e:  # the hunt is a nicety: it never stops the scan
+            st.setdefault("upgrades", {})["error"] = f"{type(e).__name__}: {str(e)[:200]}"
         cur = cases(qb, st["probes"], st["swaps"], st["ran_out"])
         props = st["proposals"]
         for p in props.values():
