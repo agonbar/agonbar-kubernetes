@@ -656,10 +656,11 @@ data:
     RUNTIME_SLACK = 0.3   # a pack file's length may differ this much from the episode runtime
 
 
-    def kexec(script, stdin=b"", timeout=600):
+    def kexec(script, stdin=b"", timeout=600, pod=MEDIA_POD):
         import subprocess
-        ns, target = MEDIA_POD
-        r = subprocess.run([KUBECTL, "--kubeconfig", KUBECONFIG, "-n", ns, "exec", "-i", target, "--", "sh", "-c", script],
+        ns, target = pod[:2]
+        r = subprocess.run([KUBECTL, "--kubeconfig", KUBECONFIG, "-n", ns, "exec", "-i", target] + list(pod[2:3] and ["-c", pod[2]])
+                           + ["--", "sh", "-c", script],
                            input=stdin, capture_output=True, timeout=timeout,
                            env={"PATH": "/usr/bin:/bin", "HOME": "/tmp", "KUBECTL_KUBERC": "false"})
         if r.returncode != 0:
@@ -707,10 +708,10 @@ data:
         return "sin audio español y solo subtítulos de imagen" if pr["subs"] else "sin audio español ni subtítulos"
 
 
-    def spoken(path, start):
-        """(language code, probability) whisper hears in 40 s of the first audio track from `start`."""
-        wav = kexec(f"IFS= read -r f; ffmpeg -v error -ss {int(start)} -t 40 -i \"$f\" -map 0:a:0 -vn -ac 1 -ar 16000 -f wav -",
-                    (path + "\n").encode(), timeout=300)
+    def spoken(path, start, track=0, pod=MEDIA_POD):
+        """(language code, probability) whisper hears in 40 s of an audio track (the first) from `start`."""
+        wav = kexec(f"IFS= read -r f; ffmpeg -v error -ss {int(start)} -t 40 -i \"$f\" -map 0:a:{int(track)} -vn -ac 1 -ar 16000 -f wav -",
+                    (path + "\n").encode(), timeout=300, pod=pod)
         b = "steward" + hashlib.sha1(wav[:64]).hexdigest()
         body = b"".join([
             f"--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\n".encode(), wav,
@@ -725,20 +726,21 @@ data:
         return lang, probs[lang]
 
 
-    def audio_language(path, duration, cache):
-        """Spoken language of a file's only audio track: (code or None, [samples]). Cached per path."""
-        if path in cache:
-            return cache[path]["lang"], cache[path]["samples"]
-        s1 = spoken(path, duration * 0.45)
+    def audio_language(path, duration, cache, track=0, pod=MEDIA_POD):
+        """Spoken language of an audio track (a file's only one): (code or None, [samples]). Cached per path and track."""
+        key = f"{path}#a{track}" if track else path
+        if key in cache:
+            return cache[key]["lang"], cache[key]["samples"]
+        s1 = spoken(path, duration * 0.45, track, pod)
         samples = [s1]
         lang = s1[0] if s1[1] >= LANG_SURE else None
         if lang is None:
-            s2 = spoken(path, duration * 0.65)
+            s2 = spoken(path, duration * 0.65, track, pod)
             samples.append(s2)
             # Both must name the same language, one surely or both fairly.
             if s1[0] == s2[0] and (s2[1] >= LANG_SURE or min(s1[1], s2[1]) >= LANG_AGREE):
                 lang = s1[0]
-        cache[path] = {"lang": lang, "samples": samples, "at": time.time()}
+        cache[key] = {"lang": lang, "samples": samples, "at": time.time()}
         return lang, samples
 
 
@@ -2190,6 +2192,137 @@ data:
         return "\n\n".join(parts)
 
 
+    # Language tags. A track with no language tag leaves HolyArrs (and the import-check)
+    # guessing. Once a file is in the library, untagged audio is named by whisper and
+    # untagged text subtitles by their words, and the tags are written with mkvpropedit:
+    # metadata only, in place, mtime kept. Only on files with one hard link: a second
+    # link means a torrent still seeds that very file (Adrián's OK, 2026-12-23).
+    TAG_POD = ("piracy", "deploy/tdarr-deployment", "tdarr")  # has mkvpropedit, library read-write under /media
+    TAG_ROOT = "/media"
+    TAG_TITLES_PER_RUN = 25  # titles whose files are looked at each scan: the whole library in about half a day
+    TAG_FILES_PER_RUN = 6    # files with an untagged track named (whisper, subtitle words) and tagged each scan
+    TAG_PROBES_PER_RUN = 40  # files looked at each scan, most of them with nothing to tag
+
+    STOPWORDS = {
+        "eng": "the and you to is it that what of in me this my are was have be for we not your with just know do can",
+        "spa": "que de no el la es y en lo un por qué me una te los se con para mi está pero eso las del esto como más",
+        "fre": "le les de et est je tu vous pas que un une ce il elle ne pour qui mais avec des sur moi nous ça",
+        "ger": "der die das und ist ich du nicht sie es ein eine zu was wir mit den auf mir ja aber dich mich hier noch auch",
+        "ita": "che di il non è la un per mi sono ho ma cosa ti lo una questo del se con come sei io perché anche gli",
+        "por": "que não de o a é um uma você eu isso com para se os do da mas está meu por ele ela muito aqui então",
+    }
+    STOPWORDS = {k: set(v.split()) for k, v in STOPWORDS.items()}
+    SCRIPTS = (("jpn", "[\u3040-\u30ff]"), ("kor", "[\uac00-\ud7af]"), ("chi", "[\u4e00-\u9fff]"), ("ara", "[\u0600-\u06ff]"), ("rus", "[\u0400-\u04ff]"))
+
+
+    def text_language(text):
+        """Language of subtitle text, as a Matroska language (es-ES and es-419 for Spanish
+        when the words say which), or None when unsure: the script for non-Latin ones,
+        else the most frequent common words, which must clearly beat the runner-up."""
+        text = re.sub(r"\{[^}]*\}|<[^>]*>", " ", text)
+        letters = len(re.findall(r"[^\W\d_]", text)) or 1
+        for code, rx in SCRIPTS:
+            if len(re.findall(rx, text)) > 0.2 * letters:
+                return code
+        words = re.findall(r"[^\W\d_]+", text.lower())
+        score = {c: sum(w in s for w in words) for c, s in STOPWORDS.items()}
+        first, second = sorted(score, key=score.get, reverse=True)[:2]
+        if score[first] < 15 or score[first] < 1.5 * score[second]:
+            return None
+        if first != "spa":
+            return first
+        t = " ".join(words)
+        spain = len(re.findall(r"\b(?:vosotr[oa]s|os|habéis|tenéis|sois|estáis|vale|tío|tía|gilipollas|\w+áis|\w+éis)\b", t))
+        latin = len(re.findall(r"\b(?:ahorita|güey|chido|carnal|platicar|celular|computadora|chamaco|lindo|ustedes|apúrate|nomás|pendejo)\b", t))
+        return "es-ES" if spain >= 3 and spain > 2 * latin else "es-419" if latin >= 3 and latin > 2 * spain else "spa"
+
+
+    def tag_file(path, cache, dry):
+        """Names the untagged audio and text subtitle tracks of one MKV and tags them.
+        {"set": [(track, language)], "nosubs": no subtitle track at all, "skip": why not written}."""
+        info = kexec("IFS= read -r f; ffprobe -v error -show_entries format=duration:stream=codec_type,codec_name:stream_tags=language "
+                     "-of json \"$f\" | tr -d '\\n'; printf '\\t'; stat -c %h \"$f\"", (path + "\n").encode(), pod=TAG_POD).decode(errors="replace")
+        js, _, links = info.partition("\t")
+        d = json.loads(js)
+        streams = d.get("streams", [])
+        audio = [(s.get("tags") or {}).get("language", "") for s in streams if s.get("codec_type") == "audio"]
+        subs = [(s.get("codec_name", ""), (s.get("tags") or {}).get("language", "")) for s in streams if s.get("codec_type") == "subtitle"]
+        res = {"set": [], "nosubs": not subs}
+        for i, lang in enumerate(audio):
+            if lang in ("", "und"):
+                heard, _ = audio_language(path, float(d.get("format", {}).get("duration") or 0), cache, i, TAG_POD)
+                if heard in LANG3:
+                    res["set"].append((f"a{i + 1}", sorted(LANG3[heard])[0]))
+        for j, (codec, lang) in enumerate(subs):
+            if lang in ("", "und") and codec in TEXT_SUBS:
+                text = kexec(f"IFS= read -r f; ffmpeg -v error -i \"$f\" -map 0:s:{j} -f srt - | head -c 20000",
+                             (path + "\n").encode(), timeout=300, pod=TAG_POD).decode(errors="replace")
+                named = text_language(text)
+                if named:
+                    res["set"].append((f"s{j + 1}", named))
+        if not res["set"]:
+            return res
+        if links.strip() != "1":
+            res["skip"] = f"{links.strip()} enlaces (un torrent lo sigue compartiendo)"
+        elif not dry:
+            edits = " ".join(f"--edit track:{t} --set language={l}" for t, l in res["set"])
+            kexec(f"IFS= read -r f; m=$(stat -c %Y \"$f\"); mkvpropedit -q \"$f\" {edits} && touch -d @$m \"$f\"",
+                  (path + "\n").encode(), pod=TAG_POD)
+        return res
+
+
+    def tag_pass(st, dry):
+        """Walks the library a few titles at a time (a cursor over title ids) and queues the
+        MKVs HolyArrs reports with untagged audio or no subtitle language (it does not see
+        untagged subtitle tracks); then tags a few queued files and asks HolyArrs to look at
+        their titles again. A file is looked at once per inspection (its mtime)."""
+        T = st.setdefault("tag", {})
+        T.setdefault("cursor", 0)
+        queue, done, linked, nosubs = (T.setdefault(k, v) for k, v in (("queue", []), ("done", {}), ("linked", {}), ("nosubs", {})))
+        roots = {f["id"]: f["path"] for f in get("/api/v1/library-folders")["library_folders"]}
+        titles = sorted((t for t in get("/api/v1/titles")["titles"] if t.get("kind") in ("show", "movie")), key=lambda t: int(t["id"]))
+        batch = [t for t in titles if int(t["id"]) > T["cursor"]][:TAG_TITLES_PER_RUN]
+        T["cursor"] = int(batch[-1]["id"]) if len(batch) == TAG_TITLES_PER_RUN else 0
+        queued = {q[2] for q in queue}
+        for t in batch:
+            root = roots.get(int(t.get("library_folder_id") or 0))
+            for f in (get(f"/api/v1/titles/{t['id']}/copies").get("files") or []) if root else []:
+                mi, key = f.get("MediaInfo") or {}, str(f["ID"])
+                if (f.get("State") == "present" and f["RelativePath"].lower().endswith(".mkv") and key not in queued
+                        and done.get(key) != mi.get("inspection_modified")
+                        and (mi.get("audio_unknown") in (True, "True") or mi.get("subtitle_languages") in ([], "[]", "", None))):
+                    queue.append([int(t["id"]), f"{TAG_ROOT}{root}/{f['RelativePath']}", key, mi.get("inspection_modified"), t.get("original_language") or ""])
+        took, rescan, out = 0, set(), []
+        for tid, path, key, imod, orig in queue[:TAG_PROBES_PER_RUN]:
+            if sum(1 for _, r in out if isinstance(r, dict) and r["set"]) >= TAG_FILES_PER_RUN:
+                break
+            took += 1
+            try:
+                r = tag_file(path, st["probes"], dry)
+            except Exception as e:
+                out.append((path, f"{type(e).__name__}: {str(e)[:120]}"))
+                continue  # retried on the next walk
+            out.append((path, r))
+            done[key] = imod
+            linked.pop(key, None)
+            if r.get("skip"):
+                linked[key] = path
+            elif r["set"]:
+                rescan.add(tid)
+            if r["nosubs"] and orig not in ("", "es"):
+                nosubs[key] = path
+            else:
+                nosubs.pop(key, None)
+        if dry:
+            return out
+        del queue[:took]
+        for tid in rescan:
+            api("POST", f"/api/v1/titles/{tid}/rescan")
+        T["tagged"] = T.get("tagged", 0) + sum(1 for _, r in out if isinstance(r, dict) and r["set"] and not r.get("skip"))
+        T["error"] = next((r for _, r in out if isinstance(r, str)), None)
+        return out
+
+
     def hunt_list(last, tries, now):
         """Walks the followed shows once. Missing: one search per aired wanted episode, or
         one season search (a pack) when the whole aired season is wanted. Upgrades: the
@@ -2265,10 +2398,16 @@ data:
         and once a day (DIGEST_HOUR) sends the summary. Prints only when there is news."""
         now = time.time()
         st.pop("upgrades", None)  # the first version of hunt (2026-12-23)
+        day = st.get("hunt", {}).get("day")
         try:
             hunt(st, dry, now)
         except Exception as e:  # a failed hunt never stops the scan
             st.setdefault("hunt", {})["error"] = f"{type(e).__name__}: {str(e)[:200]}"
+        try:
+            if st.get("hunt", {}).get("day") == day:  # not in the run that rebuilt the hunt lists (minutes long)
+                tag_pass(st, dry)
+        except Exception as e:  # nor does a failed tag pass
+            st.setdefault("tag", {})["error"] = f"{type(e).__name__}: {str(e)[:200]}"
         cur = cases(qb, st["probes"], st["swaps"], st["ran_out"])
         props = st["proposals"]
         for p in props.values():
