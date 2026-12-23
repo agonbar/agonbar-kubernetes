@@ -32,6 +32,10 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "watch"]
+  # Without this the script cannot show why a copy job failed.
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -95,6 +99,7 @@ data:
     deadline_for() {
       case "$1/$2" in
         lamg/plex-config-lan) echo 18000 ;;
+        desguace-staging/ps-data) echo 10800 ;;
         *)                echo 5400 ;;
       esac
     }
@@ -106,6 +111,8 @@ data:
         lamg/plex-config-lan)
           echo "--exclude=Cache --exclude='Crash Reports' --exclude=Logs --exclude=Diagnostics --exclude=Updates"
           ;;
+        # PrestaShop's compiled cache and back office thumbnails.
+        desguace-staging/ps-data) echo "--exclude=/var/cache/ --exclude=/img/tmp/" ;;
         *) echo "" ;;
       esac
     }
@@ -423,7 +430,8 @@ data:
                   # Las SQLite se excluyen aqui y se copian abajo con sqlite3.
                   # --delete no toca en destino lo que esta excluido, asi que los
                   # .db que deja sqlite3 sobreviven a la pasada siguiente.
-                  rsync -av --delete --exclude='*.db' --exclude='*.db-wal' --exclude='*.db-shm' /source/ "\$DEST/"
+                  # Corta antes que activeDeadlineSeconds, que borra el pod y su log.
+                  timeout 3300 rsync -av --delete --exclude='*.db' --exclude='*.db-wal' --exclude='*.db-shm' /source/ "\$DEST/"
                   RC=\$?
                   echo "rsync exit=\$RC"
                   # 24 es "some files vanished before they could be transferred",
@@ -504,8 +512,173 @@ data:
       echo "=== [${NS}/${PVC}] Backup finished ==="
     }
 
+    # For a local-path volume with too many files for backup_local_path_pvc. That one
+    # writes over NFS from ovh02, and rsync then stats every destination file across
+    # the tailnet at ~50 ms each: ps-data (237k files) needed about 4 h, died at the
+    # 1 h deadline every night and never got past img/, so modules/ and themes/ were
+    # empty in the copy (2026-12-23). Here an rsync daemon next to the volume talks to
+    # an rsync next to nas02, so each side stats locally and only changes travel.
+    # Copies files as they are: not for a volume with a live SQLite in it.
+    backup_rsyncd_pvc() {
+      NS="$1"
+      PVC="$2"
+      COVERED="${COVERED} ${NS}/${PVC}"
+      SRC_JOB="backup-src-${PVC}"
+      JOB_NAME="backup-local-${PVC}"
+
+      if [ -n "${BACKUP_ONLY}" ]; then
+        case " ${BACKUP_ONLY} " in
+          *" ${NS}/${PVC} "*) ;;
+          *) return ;;
+        esac
+      fi
+
+      echo "=== [${NS}/${PVC}] Starting rsyncd backup ==="
+      RSYNC_DEADLINE=$(deadline_for "${NS}" "${PVC}")
+      RSYNC_EXCLUDES=$(excludes_for "${NS}" "${PVC}")
+      # One-run password: the pod network is flat and the volume holds app credentials.
+      RSYNC_PASS=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+
+      kubectl delete job "${SRC_JOB}" "${JOB_NAME}" -n "${NS}" --ignore-not-found >/dev/null 2>&1 || true
+      cat <<SRC_EOF | kubectl apply -f -
+    apiVersion: batch/v1
+    kind: Job
+    metadata:
+      name: ${SRC_JOB}
+      namespace: ${NS}
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: $((RSYNC_DEADLINE + 600))
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          containers:
+            - name: rsyncd
+              image: alpine:latest
+              command:
+                - sh
+                - -c
+                - |
+                  set -e
+                  apk add --no-cache rsync
+                  echo "backup:${RSYNC_PASS}" > /etc/rsyncd.secrets
+                  chmod 600 /etc/rsyncd.secrets
+                  printf '%s\n' 'uid = root' 'gid = root' 'use chroot = yes' '[source]' \
+                    'path = /source' 'read only = yes' 'auth users = backup' \
+                    'secrets file = /etc/rsyncd.secrets' > /etc/rsyncd.conf
+                  exec rsync --daemon --no-detach --port=8730 --log-file=/dev/stdout
+              readinessProbe:
+                tcpSocket:
+                  port: 8730
+                periodSeconds: 3
+              volumeMounts:
+                - name: source
+                  mountPath: /source
+                  readOnly: true
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  memory: 512Mi
+          volumes:
+            - name: source
+              persistentVolumeClaim:
+                claimName: ${PVC}
+    SRC_EOF
+
+      SRC_IP=""
+      END=$(( $(date +%s) + 300 ))
+      while [ "$(date +%s)" -lt "${END}" ]; do
+        SRC_IP=$(kubectl get pods -n "${NS}" -l "job-name=${SRC_JOB}" \
+          -o jsonpath='{range .items[?(@.status.containerStatuses[0].ready==true)]}{.status.podIP}{end}' 2>/dev/null || true)
+        [ -z "${SRC_IP}" ] || break
+        sleep 5
+      done
+      if [ -z "${SRC_IP}" ]; then
+        echo "[${NS}/${PVC}] ERROR: rsync daemon never became ready"
+        kubectl delete job "${SRC_JOB}" -n "${NS}" --ignore-not-found >/dev/null 2>&1 || true
+        FAILED=1
+        return
+      fi
+
+      # rsync gets its own timeout, shorter than the Job's: a Job that hits
+      # activeDeadlineSeconds loses its pod, and the reason goes with the log.
+      cat <<DST_EOF | kubectl apply -f -
+    apiVersion: batch/v1
+    kind: Job
+    metadata:
+      name: ${JOB_NAME}
+      namespace: ${NS}
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: $((RSYNC_DEADLINE + 300))
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          nodeSelector:
+            kubernetes.io/hostname: nas02-k3s
+          containers:
+            - name: backup
+              image: alpine:latest
+              env:
+                - name: RSYNC_PASSWORD
+                  value: "${RSYNC_PASS}"
+              command:
+                - sh
+                - -c
+                - |
+                  apk add --no-cache rsync || exit 1
+                  DEST="/backup/${NS}/${PVC}"
+                  mkdir -p "\$DEST" || exit 1
+                  timeout ${RSYNC_DEADLINE} rsync -a --delete --stats ${RSYNC_EXCLUDES} \
+                    "rsync://backup@${SRC_IP}:8730/source/" "\$DEST/"
+                  RC=\$?
+                  echo "rsync exit=\$RC (143 is the ${RSYNC_DEADLINE}s timeout)"
+                  # 24, files vanished meanwhile, is fine on a live volume.
+                  [ \$RC -eq 24 ] || exit \$RC
+              volumeMounts:
+                - name: backup
+                  mountPath: /backup
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  memory: 1Gi
+          volumes:
+            - name: backup
+              nfs:
+                server: ${NFS_SERVER}
+                path: ${NFS_BACKUP_PATH}
+    DST_EOF
+
+      echo "[${NS}/${PVC}] Waiting for rsync to complete..."
+      END=$(( $(date +%s) + RSYNC_DEADLINE + 360 ))
+      DONE=""
+      while [ "$(date +%s)" -lt "${END}" ]; do
+        CONDS=$(kubectl get job "${JOB_NAME}" -n "${NS}" \
+          -o jsonpath='{.status.conditions[?(@.status=="True")].type}' 2>/dev/null || true)
+        case "${CONDS}" in
+          *Complete*) DONE="ok"; break ;;
+          *Failed*)   DONE="fail"; break ;;
+        esac
+        sleep 10
+      done
+      kubectl logs "job/${JOB_NAME}" -n "${NS}" --tail=20 2>&1 || true
+      if [ "${DONE}" != "ok" ]; then
+        echo "[${NS}/${PVC}] ERROR: rsync ${DONE:-timed out}"
+        FAILED=1
+      fi
+
+      kubectl delete job "${SRC_JOB}" "${JOB_NAME}" -n "${NS}" --ignore-not-found >/dev/null 2>&1 || true
+      echo "=== [${NS}/${PVC}] Backup finished ==="
+    }
+
     # Cada PVC que algun pod esta montando y cuya clase admite copia tiene que haber
-    # pasado por una de las dos funciones de arriba. Esto existe porque el 2026-09-02
+    # pasado por una de las funciones de arriba. Esto existe porque el 2026-09-02
     # se renombraron cinco volumenes en un dia y la lista se quedo atras tres veces
     # (los cuatro `-lan`, houndarr, y el `-nfs` de home assistant). El patron siempre
     # es el mismo: el PVC viejo sobrevive como rollback, se deja montar igual de bien,
@@ -531,7 +704,11 @@ data:
     # timeout. What is in there can be redone by hand: the library is rebuilt from
     # Jellyfin, settings.json holds the provider setup and auth.db the logins. A loss
     # means onboarding again, re-adding Jellyfin and re-adding HA's integration.
-    COVERAGE_SKIP="desguace-staging/db-data immich/immich-db-data-local dawarich/dawarich-db-data-pg18 piracy/bookorbit-data lamg/music-assistant-data-nas02 aya/music-assistant-data"
+    # dns/adguard-work: query log, statistics and downloaded blocklists. The config
+    # comes from git.
+    # piracy/subs-broker-data: queue of pending subtitle jobs. The HolyArrs plugin
+    # queues whatever is still missing on its own.
+    COVERAGE_SKIP="desguace-staging/db-data immich/immich-db-data-local dawarich/dawarich-db-data-pg18 piracy/bookorbit-data lamg/music-assistant-data-nas02 aya/music-assistant-data dns/adguard-work piracy/subs-broker-data"
 
     check_coverage() {
       echo "========================================="
@@ -585,7 +762,7 @@ data:
     # project's staging-k8s.yaml on 2026-11-18). local-path on ovh02.
     # The database is not copied here: desguace-db-dump.yaml dumps it at 03:20
     # (the live datadir never finished copying over the tailnet within 1 h).
-    backup_local_path_pvc desguace-staging ps-data
+    backup_rsyncd_pvc desguace-staging ps-data
 
     # games namespace
     backup_pvc games enshrouded-data-nfs
