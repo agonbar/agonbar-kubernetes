@@ -34,10 +34,8 @@
 # Coexists with the Headscale path (the vault-mcp tailscale sidecar +
 # autogroup:self) — this is additive, nothing on the Headscale side changes.
 #
-# The setup key Secret `netbird-setup-key` is created out-of-band (kubectl),
-# NOT in git — mirrors the vault-mcp hand-created secrets. Recreate with:
-#   kubectl -n netbird create secret generic netbird-setup-key \
-#     --from-literal=NB_SETUP_KEY=<key from mgmt API setup-key `lamg-router-key`>
+# The setup key Secret `netbird-setup-key` comes from sealedsecrets.yaml
+# (NB_SETUP_KEY, mgmt API setup-key `lamg-router-key`).
 apiVersion: apps/v1
 kind: Deployment
 metadata:

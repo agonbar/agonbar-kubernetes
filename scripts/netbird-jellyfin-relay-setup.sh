@@ -71,3 +71,4 @@ kubectl --context "$CTX" -n media patch secret jellyfin-relay --type merge -p "{
     --from-literal="TARGET=$peer_ip" --from-literal="NB_SETUP_KEY=$key" >/dev/null
 }
 echo "Secret media/jellyfin-relay: TARGET=$peer_ip" >&2
+echo "if it changed, reseal it into deployments/jellyfin-relay/sealedsecrets.yaml, or the old value comes back" >&2

@@ -58,6 +58,7 @@ ensure_setup_key() { # name group_id secret_key
     -p "$(jq -nc --arg k "$3" --arg v "$key" '{stringData: {($k): $v}}')" >/dev/null 2>&1 ||
     kubectl --context "$CTX" -n netbird-exit create secret generic netbird-exit-keys --from-literal="$3=$key" >/dev/null
   echo "setup key $1 created, stored as $3" >&2
+  echo "now reseal netbird-exit-keys into deployments/netbird-exit/sealedsecrets.yaml, or the old value comes back" >&2
 }
 
 ensure_route() { # network_id description peer_group users_group skip_auto_apply
