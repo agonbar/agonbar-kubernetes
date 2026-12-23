@@ -28,7 +28,7 @@ cd "$(dirname "$0")/.."
 CTX=lamg
 DB=/app/data/kuma.db
 KUMA=(kubectl --context "$CTX" -n agonbar exec -i deploy/uptime --)
-# name | hours without a ping before it goes down | namespace | repo dir of its sealedsecrets.yaml
+# name | hours without a ping before it goes down | namespace | repo dir of its sealedsecrets.yaml | Secret (default uptime-push)
 MONITORS=(
   "backup: piracy-postgres-backup|26|piracy|deployments/piracy"
   "backup: immich-postgres-backup|26|immich|deployments/immich"
@@ -41,6 +41,9 @@ MONITORS=(
   # Not a backup: the daily check of the litellm fork against HA core
   # (deployments/lamg/ha-litellm-drift.yaml), same push mechanics.
   "ha: litellm fork vs core|26|lamg|deployments/lamg"
+  # Not backups either: every 10 min, the DNS servers of each LAN (deployments/*/dns-watch.yaml).
+  "dns: aya|1|aya|deployments/aya|uptime-push-dns"
+  "dns: lamg|1|lamg|deployments/lamg|uptime-push-dns"
 )
 
 log(){ echo "[$(date +%H:%M:%S)] $*"; }
@@ -116,17 +119,18 @@ EOF
   fi
 
   for m in "${MONITORS[@]}"; do
-    IFS='|' read -r name _ ns dir <<<"$m"
+    IFS='|' read -r name _ ns dir secret <<<"$m"
+    secret=${secret:-uptime-push}
     [ "$ns" = - ] && continue
     token=$(q "select push_token from monitor where name='$(esc "$name")'")
-    live=$(kubectl --context "$CTX" -n "$ns" get secret uptime-push -o jsonpath='{.data.token}' 2>/dev/null | base64 -d || true)
-    if [ "$live" = "$token" ] && grep -q '^  name: uptime-push$' "$dir/sealedsecrets.yaml" 2>/dev/null; then
-      log "$ns: uptime-push already holds the token"
+    live=$(kubectl --context "$CTX" -n "$ns" get secret "$secret" -o jsonpath='{.data.token}' 2>/dev/null | base64 -d || true)
+    if [ "$live" = "$token" ] && grep -q "^  name: $secret\$" "$dir/sealedsecrets.yaml" 2>/dev/null; then
+      log "$ns: $secret already holds the token"
       continue
     fi
-    kubectl create secret generic uptime-push -n "$ns" --from-literal=token="$token" --dry-run=client -o yaml |
-      kubeseal --context "$CTX" --scope cluster-wide -o yaml | put_sealed "$dir/sealedsecrets.yaml" uptime-push
-    log "$ns: sealed uptime-push into $dir/sealedsecrets.yaml (commit it)"
+    kubectl create secret generic "$secret" -n "$ns" --from-literal=token="$token" --dry-run=client -o yaml |
+      kubeseal --context "$CTX" --scope cluster-wide -o yaml | put_sealed "$dir/sealedsecrets.yaml" "$secret"
+    log "$ns: sealed $secret into $dir/sealedsecrets.yaml (commit it)"
   done
 }
 
