@@ -43,7 +43,7 @@ data:
         enabled: true
       ipset_file: ""
       upstream_dns_file: ""
-      upstream_mode: load_balance
+      upstream_mode: parallel
       bind_hosts:
         - 0.0.0.0
       ratelimit_whitelist: []
@@ -71,7 +71,7 @@ data:
       cache_optimistic_answer_ttl: 30s
       cache_optimistic_max_age: 12h
       fastest_timeout: 1s
-      # Corto para que, si un upstream no responde, se pase pronto al otro.
+      # Corto para pasar pronto a fallback_dns si no responde ninguno.
       upstream_timeout: 3s
       max_goroutines: 300
       ratelimit_subnet_len_ipv4: 24
@@ -226,7 +226,7 @@ spec:
         app: adguard
       annotations:
         # La config se lee al arrancar: cambia la fecha al tocar el ConfigMap.
-        config-rev: "2026-12-23.1"
+        config-rev: "2026-12-23.2"
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
