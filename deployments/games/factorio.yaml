@@ -84,8 +84,6 @@ spec:
       nodeSelector:
         kubernetes.io/arch: amd64
         svccontroller.k3s.cattle.io/lbpool: lamg
-      imagePullSecrets:
-        - name: registry-secret
 
 ---
 kind: Service
