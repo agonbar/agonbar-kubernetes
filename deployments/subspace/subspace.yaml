@@ -18,7 +18,9 @@ metadata:
   name: subspace
   namespace: subspace
 spec:
-  replicas: 1
+  # Off since 2026-12-23: its last peers moved to Tailscale and NetBird. Delete
+  # it once nas-minerva is reachable over NetBird. State kept in /root/subspace.
+  replicas: 0
   # hostNetwork binds wg0, :51820 and :8889, so a rolling update would fight itself.
   strategy:
     type: Recreate

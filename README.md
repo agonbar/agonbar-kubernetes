@@ -114,7 +114,7 @@ Each namespace directory holds a `namespace.yaml`, the app manifests and a
 | `hermes`, `hermes-guz`, `hermes-profe` | AI agents that run on the local models |
 | `knowledge` | MCP server over my markdown notes, reachable only on the tailnet |
 | `netbird-exit`, `netbird-router` | NetBird routing peers: internet-only exits for guests, fenced by a NetworkPolicy |
-| `subspace` | Fallback WireGuard VPN |
+| `subspace` | Fallback WireGuard VPN, switched off |
 | `ps4-host` | Self-hosted payload page for a PS4 |
 | `cert-issuer` | cert-manager ClusterIssuers (HTTP-01 and DNS-01) |
 | `argocd` | ArgoCD's own ingress, rendered by the plugin |
