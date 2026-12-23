@@ -429,6 +429,7 @@ data:
         "paused_nospace": "skip",   # paused, and resuming would fill the SSD: wait for space
         "stalled_zero": "auto",     # 0 %, no seeds, no speed for STALL_HOURS: swap the release
         "stalled_partial": "auto",  # stalled above 0 % and no progress for a day (WAIT): swap the release
+        "stalled_upgrade": "auto",  # stalled, and every slot it fills already holds a 1080p+ file: remove it, stop searching them
         "no_id": "skip",            # stalled or paused, but HolyArrs has no download id to call
         "held": "ask",              # held by the import-check plugin
         "held_retry": "ask",        # held for untagged audio and whisper away: retried quietly for a day (WAIT)
@@ -934,6 +935,13 @@ data:
         return _SEASONS[title_id]
 
 
+    def _none(fn, *a):  # None when the check itself fails: the case stays a question
+        try:
+            return fn(*a)
+        except Exception:
+            return None
+
+
     def _try(fn, *a):
         try:
             return fn(*a)
@@ -1151,6 +1159,63 @@ data:
         t = get(f"/api/v1/titles/{tid}")
         out = t.get("digital_date") or t.get("physical_date")
         return t.get("kind") == "movie" and (not out or out > time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+
+
+    def single_mapping(item, raw):
+        """[mapping] for a one-episode download whose one video carries another numbering
+        than the slot's label, or None. It fits when its number is the episode's absolute
+        number (One Piece EP1165 for S23E11, absolute 1165), or when it carries the
+        release's own number and HolyArrs' release check says that release holds this
+        episode (JUJUTSU KAISEN S02E22 for S01E46: TMDB files both cours as season 1)."""
+        files = videos(raw)
+        if item.get("pack") or len(files) != 1:
+            return None
+
+        def number(name):  # ep_of stops at 3 digits (One Piece is past 1000) and misses "Season 2 E22"
+            s = re.search(r"(?i)\bSeason[\s_.]?(\d{1,2})[\s_.]+E(?:p(?:isode)?)?[\s_.]?(\d{1,4})(?!\d)", name)
+            if s:
+                return int(s.group(1)), int(s.group(2))
+            m = re.search(r"(?i)(?:^|[\s_.\-\[\(])EP?(\d{1,4})(?:v\d)?(?=[\s_.\-\]\)])", name)
+            return (None, int(m.group(1))) if m and not re.search(r"[Ss]\d{1,2}[Ee]\d", name) else ep_of(name)
+        num = number(files[0][1])
+        if not num or num != number(item["release_name"]):
+            return None
+        e = next((e for e in get(f"/api/v1/titles/{item['title_id']}/episodes")["episodes"]
+                  if any(sl["id"] == item["slot_id"] for sl in e.get("slots") or [])), None)
+        if not e:
+            return None
+        fits = num[0] is None and num[1] == e.get("absolute")
+        if not fits:
+            rel = next((r for r in get(f"/api/v1/titles/{item['title_id']}/releases?slot_id={item['slot_id']}&limit=500")["releases"]
+                        if r["id"] == item.get("release_id")), None)
+            label = f"S{e['season']:02d}E{e['episode']:02d}"
+            fits = bool(rel) and any(r.get("code") == "match.episode" and r.get("effect") == "pass" and r.get("text") == f"holds {label}"
+                                     for r in rel.get("reasons") or [])
+        return [{"path": files[0][0], "slot_id": item["slot_id"], "mode": "copy"}] if fits else None
+
+
+    def upgrade_only(d, cache):
+        """Episode ids of a download's slots when every slot already holds a 1080p or better
+        file, else None. Such a download only chases HolyArrs' good-enough step (2160p);
+        1080p is the bar (Adrián, 2026-12-23), so a stalled one goes and the search stops."""
+        slots = {e["slot_id"] for e in d.get("episodes") or []}
+        if not slots or not d.get("title_id"):
+            return None
+        if d["title_id"] not in cache:
+            cache[d["title_id"]] = get(f"/api/v1/titles/{d['title_id']}/episodes")["episodes"]
+        eids, seen = set(), set()
+        for e in cache[d["title_id"]]:
+            for sl in e.get("slots") or []:
+                if sl["id"] not in slots:
+                    continue
+                if not sl.get("file_id"):
+                    return None
+                m = re.match(r"(\d+)p", get(f"/api/v1/titles/{d['title_id']}/points?slot={sl['id']}").get("step") or "")
+                if not m or int(m.group(1)) < 1080:
+                    return None
+                eids.add(e["id"])
+                seen.add(sl["id"])
+        return eids if seen == slots else None
 
 
     def broken(what, e):
@@ -1506,7 +1571,7 @@ data:
                 movie = not pack and not it.get("episode")
                 targets = set() if movie else {int(m.group(1)) for s in (pack or [it["episode"]]) if (m := re.match(r"S(\d+)E", s["label"]))}
                 other = None if movie else wrong_season(it["release_name"], it["title"], seasons_of(it["title_id"]), targets)
-                mapping = pack_mapping(it, raw[did]) if did in raw and not movie else None
+                mapping = (pack_mapping(it, raw[did]) or _none(single_mapping, it, raw[did])) if did in raw and not movie else None
                 files = videos(raw[did]) if did in raw and movie else []
                 if len(files) == 1:
                     opts = [{"label": f"importar igualmente {files[0][1]}",
@@ -1563,7 +1628,9 @@ data:
                 out[key] = broken(f"{it.get('title')} ({it.get('reason')})", e)
 
         # 2. Stalls: HolyArrs says stalled, or no seeds and no speed for a day. `since` is
-        # the last progress, so a partial stall is swapped after a day without any.
+        # the last progress, so a partial stall is swapped after a day without any. A stall
+        # whose episodes all hold a 1080p+ file is only an upgrade hunt: it goes instead.
+        ep_cache = {}
         for d in mine:
             if not d.get("can_act"):
                 continue
@@ -1572,6 +1639,16 @@ data:
                 continue
             zero = not d.get("progress") and quiet
             r = raw.get(d["id"]) or {}
+            eids = _none(upgrade_only, d, ep_cache) if d["id"] else None
+            if eids:
+                out[f"upgrade:dl{d['id']}"] = {
+                    "type": "stalled_upgrade", "show": show_of(d), "ep": d.get("covers") or "", "why": f"{pct(d.get('progress'))}",
+                    "text": f"{what(d)}: descarga parada al {pct(d.get('progress'))} que solo buscaba mejorar un fichero 1080p («{d['name']}»)",
+                    "options": [{"label": f"quitar la descarga y dejar de buscar mejora para {len(eids)} episodio{'s' if len(eids) > 1 else ''}",
+                                 "calls": [call("POST", f"/api/v1/downloads/{d['id']}/remove",
+                                                {"delete_files": True, "turn_down": True, "search_again": False})]
+                                          + [call("PUT", f"/api/v1/episodes/{e}", {"keep_up_to_date": False}) for e in sorted(eids)]}]}
+                continue
             out[f"stalled:{dkey(d)}"] = {
                 "type": "no_id" if not d["id"] else "stalled_zero" if zero else "stalled_partial", "show": show_of(d), "ep": d.get("covers") or "",
                 "since": time.time() - ago(r.get("ProgressAt") or d.get("started_at")),
@@ -1966,6 +2043,7 @@ data:
         "movie_wrong": "el fichero no era la película, busco otra versión",
         "pack_better": "pack importado, sustituye ficheros con menos puntos",
         "stalled_partial": "parada un día sin avanzar, busco otra versión",
+        "stalled_upgrade": "parada ({why}) buscando mejora de un 1080p: quitada, dejo de buscar mejora",
         "disk": "borrados {why}",
         "wrongseries": "era de «{why}», busco otra versión",
         "wrongseries_dl": "bajaba «{why}», busco otra versión",
