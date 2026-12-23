@@ -1,0 +1,235 @@
+# How far HolyArrs is from a complete library of shows: episodes missing or below
+# 1080p, shows affected, and the daily history HolyArrs doesn't keep. Read by the
+# work-vm-00 console panel (dotfiles, nix/pkgs/console-panel/holyarrs.go).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: holyarrs-stats
+  namespace: piracy
+data:
+  stats.py: |
+    """How far HolyArrs is from a complete library of shows, as JSON on GET /stats.
+
+    HolyArrs keeps no history, so each day's last counts are kept in history.json.
+    Specials (season 0) never count, nor do shows with no episode kept up to date.
+    """
+    import datetime, http.server, json, os, sys, threading, time, urllib.request
+
+    URL, KEY = os.environ["HOLYARRS_URL"], os.environ["HOLYARRS_API_KEY"]
+    DATA = os.environ.get("DATA", "/data")
+    HISTORY, QUALITY = os.path.join(DATA, "history.json"), os.path.join(DATA, "quality.json")
+    EVERY, RETRY, STALE = 600, 60, 3600
+    stats, stats_at = None, 0
+
+
+    def get(path):
+        r = urllib.request.Request(URL + "/api/v1" + path, headers={"X-Api-Key": KEY})
+        with urllib.request.urlopen(r, timeout=120) as f:
+            return json.load(f)
+
+
+    def count(show, key):
+        return sum(s[key] for s in show["show"]["seasons"] if s["number"])
+
+
+    def below_1080p(show, quality):
+        """Episodes HolyArrs wants a better copy of that are under 1080p. "Better wanted"
+        alone never reaches zero: the Anime rules only stop at 2160p Bluray.
+        quality remembers each show's answer, so a pass only asks for what changed."""
+        if not count(show, "better_wanted"):
+            return 0
+        key, mark = str(show["id"]), [show["size_bytes"], count(show, "better_wanted")]
+        if quality.get(key, [None])[0] != mark:
+            low = {f["ID"] for f in get(f"/titles/{key}/copies")["files"]
+                   if ((f.get("MediaInfo") or {}).get("step") or "").startswith(("sd_", "720p"))}
+            n = 0
+            if low:
+                n = sum(s.get("file_id") in low
+                        for e in get(f"/titles/{key}/episodes")["episodes"] if e["season"]
+                        for s in e["slots"] if s["state"] == "better_wanted")
+            quality[key] = [mark, n]
+            save(QUALITY, quality)
+        return quality[key][1]
+
+
+    def events(kind, day):
+        start = datetime.datetime.combine(day, datetime.time()).astimezone()
+        end = datetime.datetime.combine(day + datetime.timedelta(1), datetime.time()).astimezone()
+        utc = lambda t: t.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        offset = 0
+        while True:
+            page = get(f"/events?kind={kind}&from={utc(start)}&to={utc(end)}&limit=500&offset={offset}")["events"]
+            yield from page
+            if len(page) < 500:
+                return
+            offset += 500
+
+
+    def imports(day, shows):
+        """Episodes imported that day: (all, those that had no file before)."""
+        placed, replaced = set(), set()
+        for e in events("import_done", day):
+            if e["TitleID"] in shows:
+                placed.update((e.get("Data") or {}).get("placed_slot_ids") or [e["SlotID"]])
+        for e in events("file_replaced", day):
+            replaced.add(e["SlotID"])
+        placed.discard(None)
+        return len(placed), len(placed - replaced)
+
+
+    def load(path):
+        try:
+            with open(path) as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return {}
+
+
+    def save(path, data):
+        with open(path + ".tmp", "w") as f:
+            json.dump(data, f, sort_keys=True)
+        os.replace(path + ".tmp", path)
+
+
+    def refresh():
+        global stats, stats_at
+        shows = [t for t in get("/titles?kind=show")["titles"] if t["kind"] == "show"]
+        ids = {t["id"] for t in shows}
+        followed = [t for t in shows if count(t, "kept")]
+        missing = {t["id"]: count(t, "missing") for t in followed if count(t, "missing")}
+        quality = load(QUALITY)
+        low = {t["id"]: n for t in followed if (n := below_1080p(t, quality))}
+        now = {
+            "have": sum(count(t, "in_library") for t in shows),
+            "missing": sum(missing.values()),
+            "below_1080p": sum(low.values()),
+            "shows": len(followed),
+            "shows_missing": len(missing),
+            "shows_below_1080p": len(low),
+            "shows_incomplete": len(missing.keys() | low.keys()),
+        }
+
+        today = datetime.date.today()
+        days = load(HISTORY)
+        for back in range(8):
+            day = today - datetime.timedelta(back)
+            d = days.setdefault(day.isoformat(), {})
+            # Yesterday again too: its last hours came after its last pass.
+            if back < 2 or "imported" not in d:
+                d["imported"], d["new"] = imports(day, ids)
+                save(HISTORY, days)
+        days[today.isoformat()].update(now)
+        save(HISTORY, days)
+
+        week = [(today - datetime.timedelta(b)).isoformat() for b in range(7, 0, -1)]
+        new = sum(days[d]["new"] for d in week)
+        out = dict(now, shows_not_followed=len(shows) - len(followed), new_7d=new,
+                   imported_today=days[today.isoformat()]["imported"], new_today=days[today.isoformat()]["new"],
+                   trend_days=0, updated=datetime.datetime.now().astimezone().isoformat(timespec="seconds"))
+        # The oldest day of the last week with counts; younger than 7 days at first.
+        base = next((d for d in week if "missing" in days[d]), None)
+        if base:
+            out["trend_days"] = (today - datetime.date.fromisoformat(base)).days
+            out["trend"] = {k: now[k] - days[base][k] for k in ("missing", "below_1080p", "shows_incomplete")}
+        if new:
+            out["eta"] = (today + datetime.timedelta(now["missing"] * 7 / new)).isoformat()
+        stats, stats_at = out, time.time()
+
+
+    def loop():
+        while True:
+            try:
+                refresh()
+                print(json.dumps(stats), flush=True)
+                time.sleep(EVERY)
+            except Exception as e:  # HolyArrs drops requests when busy and restarts daily (keel)
+                print("refresh failed:", repr(e), file=sys.stderr, flush=True)
+                time.sleep(RETRY)
+
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            ok = self.path == "/healthz" or self.path == "/stats" and time.time() - stats_at < STALE
+            body = json.dumps(stats if self.path == "/stats" and ok else {"ok": ok}).encode()
+            self.send_response(200 if ok else 503 if self.path == "/stats" else 404)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+
+    threading.Thread(target=loop, daemon=True).start()
+    http.server.ThreadingHTTPServer(("", 8080), Handler).serve_forever()
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: holyarrs-stats-data
+  namespace: piracy
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+  storageClassName: truenas-nfs-ssd-lan
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: holyarrs-stats
+  namespace: piracy
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: holyarrs-stats}
+  template:
+    metadata:
+      labels: {app: holyarrs-stats}
+      annotations:
+        # Bump when stats.py changes: a ConfigMap edit alone doesn't restart the pod.
+        stats-version: "1"
+    spec:
+      # Only the nas nodes run the truenas-nfs-ssd-lan CSI driver; nas02 is HolyArrs' node.
+      nodeSelector: {kubernetes.io/hostname: nas02-k3s}
+      securityContext: {fsGroup: 65532}
+      containers:
+        - name: stats
+          image: python:3.13-alpine
+          command: [python, -u, /app/stats.py]
+          env:
+            - {name: HOLYARRS_URL, value: "http://holyarrs.piracy.svc.cluster.local:6262"}
+            - {name: TZ, value: Europe/Madrid}
+            - name: HOLYARRS_API_KEY
+              valueFrom:
+                secretKeyRef: {name: arr-api-keys, key: holyarrs}
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+          resources:
+            requests: {cpu: 10m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: app, mountPath: /app}
+            - {name: data, mountPath: /data}
+      volumes:
+        - name: app
+          configMap: {name: holyarrs-stats}
+        - name: data
+          persistentVolumeClaim: {claimName: holyarrs-stats-data}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: holyarrs-stats
+  namespace: piracy
+spec:
+  # Fixed, so work-vm-00 reaches it from the host without cluster DNS, like subs-broker.
+  clusterIP: 10.43.240.25
+  selector: {app: holyarrs-stats}
+  ports:
+    - {name: http, port: 80, targetPort: http}
