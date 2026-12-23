@@ -114,7 +114,7 @@ metadata:
   labels:
     svccontroller.k3s.cattle.io/lbpool: lamg
 spec:
-  type: NodePort
+  type: ClusterIP
   ports:
     - name: mqtt
       protocol: TCP

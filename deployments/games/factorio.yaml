@@ -94,7 +94,7 @@ metadata:
   name: factorio
   namespace: games
 spec:
-  type: NodePort
+  type: ClusterIP
 
   selector:
     app: factorio

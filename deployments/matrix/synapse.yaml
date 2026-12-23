@@ -83,7 +83,7 @@ metadata:
   name: synapse
   namespace: matrix
 spec:
-  type: NodePort
+  type: ClusterIP
 
   selector:
     app: synapse

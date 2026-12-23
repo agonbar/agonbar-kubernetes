@@ -73,7 +73,7 @@ metadata:
   name: gitea
   namespace: agonbar
 spec:
-  type: NodePort
+  type: ClusterIP
 
   selector:
     app: gitea

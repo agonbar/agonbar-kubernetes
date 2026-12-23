@@ -72,7 +72,7 @@ metadata:
   name: uptime
   namespace: agonbar
 spec:
-  type: NodePort
+  type: ClusterIP
 
   selector:
     app: uptime

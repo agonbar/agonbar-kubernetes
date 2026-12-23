@@ -60,7 +60,7 @@ metadata:
   name: web-adrian
   namespace: agonbar
 spec:
-  type: NodePort
+  type: ClusterIP
 
   selector:
     app: web-adrian

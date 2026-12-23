@@ -52,7 +52,7 @@ metadata:
   name: espuma-chat
   namespace: agonbar
 spec:
-  type: NodePort
+  type: ClusterIP
 
   selector:
     app: espuma-chat

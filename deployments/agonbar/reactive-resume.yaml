@@ -180,7 +180,7 @@ metadata:
   name: reactive-resume
   namespace: agonbar
 spec:
-  type: NodePort
+  type: ClusterIP
   selector:
     app: reactive-resume
   ports:

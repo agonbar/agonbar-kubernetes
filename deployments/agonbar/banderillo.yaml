@@ -47,7 +47,7 @@ metadata:
   name: banderillo
   namespace: agonbar
 spec:
-  type: NodePort
+  type: ClusterIP
 
   selector:
     app: banderillo

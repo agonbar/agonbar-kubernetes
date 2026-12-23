@@ -134,7 +134,7 @@ metadata:
   name: server 
   namespace: immich
 spec:
-  type: NodePort
+  type: ClusterIP
   selector:
     app: server 
   ports:

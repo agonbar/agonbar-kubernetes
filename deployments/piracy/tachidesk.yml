@@ -127,7 +127,7 @@ metadata:
   name: tachidesk
   namespace: piracy
 spec:
-  type: NodePort
+  type: ClusterIP
 
   selector:
     app: tachidesk

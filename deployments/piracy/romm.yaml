@@ -267,7 +267,7 @@ metadata:
   name: romm
   namespace: piracy
 spec:
-  type: NodePort
+  type: ClusterIP
   selector:
     app: romm
   ports:

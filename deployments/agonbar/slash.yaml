@@ -58,7 +58,7 @@ metadata:
   name: slash
   namespace: agonbar
 spec:
-  type: NodePort
+  type: ClusterIP
 
   selector:
     app: slash

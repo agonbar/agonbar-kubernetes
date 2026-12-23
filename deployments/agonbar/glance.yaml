@@ -59,7 +59,7 @@ metadata:
   name: glance
   namespace: agonbar
 spec:
-  type: NodePort
+  type: ClusterIP
 
   selector:
     app: glance

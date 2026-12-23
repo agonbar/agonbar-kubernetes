@@ -95,7 +95,7 @@ metadata:
   name: bitwarden
   namespace: agonbar
 spec:
-  type: NodePort
+  type: ClusterIP
 
   selector:
     app: bitwarden
