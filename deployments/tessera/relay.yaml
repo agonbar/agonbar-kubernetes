@@ -8,7 +8,7 @@ metadata:
   name: signaling
   namespace: tessera
 spec:
-  replicas: 1
+  replicas: 0
   selector:
     matchLabels:
       app: signaling
@@ -61,7 +61,7 @@ metadata:
   name: turn-creds
   namespace: tessera
 spec:
-  replicas: 1
+  replicas: 0
   selector:
     matchLabels:
       app: turn-creds

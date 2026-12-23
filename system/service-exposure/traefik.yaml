@@ -1,0 +1,11 @@
+# k3s installs Traefik from its bundled chart; this only adds to its values.
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    service:
+      spec:
+        allocateLoadBalancerNodePorts: false

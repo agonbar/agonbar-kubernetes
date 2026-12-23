@@ -219,15 +219,26 @@ spec:
       protocol: TCP
       port: 8096
       targetPort: 8096
-    - name: jellyfin-2
-      protocol: TCP
-      port: 8920
-      targetPort: 8920
-    - name: jellyfin-3
+  selector:
+    app: jellyfin
+---
+# DLNA and client discovery only make sense on the LAN, not on the VPS.
+apiVersion: v1
+kind: Service
+metadata:
+  name: jellyfin-discovery
+  namespace: piracy
+  labels:
+    svccontroller.k3s.cattle.io/lbpool: lamg
+spec:
+  type: LoadBalancer
+  allocateLoadBalancerNodePorts: false
+  ports:
+    - name: dlna
       protocol: UDP
       port: 1900
       targetPort: 1900
-    - name: jellyfin-4
+    - name: discovery
       protocol: UDP
       port: 7359
       targetPort: 7359

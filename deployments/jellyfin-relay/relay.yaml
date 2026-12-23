@@ -91,7 +91,7 @@ spec:
             type: CharDevice
 ---
 # Was created by hand on 2026-05-18 with a manual EndpointSlice to the PC's
-# Tailscale IP. Same name, port and nodePort, so the public URL stays.
+# Tailscale IP. Same name and port, so the public URL stays.
 apiVersion: v1
 kind: Service
 metadata:
@@ -99,11 +99,11 @@ metadata:
   namespace: media
 spec:
   type: LoadBalancer
+  allocateLoadBalancerNodePorts: false
   selector:
     app: jellyfin-relay
   ports:
     - name: http
       port: 8097
       targetPort: 8096
-      nodePort: 32553
       protocol: TCP

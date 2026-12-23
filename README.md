@@ -109,7 +109,7 @@ Each namespace directory holds a `namespace.yaml`, the app manifests and a
 | `trek` | Trip planner |
 | `dns` | Public DNS resolver on the VPS: AdGuard Home over DoT, DoQ and DoH, answering only known ClientIDs, with a recursive Unbound behind it |
 | `sure` | Personal finance app |
-| `tessera` | WebRTC app of mine: web frontend, relay and a TURN server |
+| `tessera` | WebRTC app of mine: web frontend, relay and a TURN server, switched off |
 | `strata` | Local LLM inference on a GPU worker, with a priority gateway in front |
 | `hermes`, `hermes-guz`, `hermes-profe` | AI agents that run on the local models |
 | `knowledge` | MCP server over my markdown notes, reachable only on the tailnet |

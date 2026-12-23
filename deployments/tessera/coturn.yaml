@@ -18,7 +18,7 @@ metadata:
   name: coturn
   namespace: tessera
 spec:
-  replicas: 1
+  replicas: 0
   # hostNetwork binds fixed ports, so a rolling update would fight itself.
   strategy:
     type: Recreate
