@@ -143,23 +143,6 @@ spec:
       targetPort: 2283
       name: server
 ---
-kind: Service
-apiVersion: v1
-metadata:
-  name: server-lb
-  namespace: immich
-spec:
-  type: LoadBalancer
-  allocateLoadBalancerNodePorts: false
-  selector:
-    app: server 
-  ports:
-    - protocol: TCP
-      port: 2283
-      targetPort: 2283
-      name: server
-
----
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -184,4 +167,3 @@ spec:
     - secretName: immich.${BASE_DOMAIN}
       hosts:
         - immich.${BASE_DOMAIN}
-
