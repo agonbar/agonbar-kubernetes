@@ -15,7 +15,7 @@ spec:
   # update deadlocks: the new pod exits 1 until the old one is gone.
   strategy:
     type: Recreate
-  replicas: 0
+  replicas: 1
   selector:
     matchLabels:
       app: homeassistant
