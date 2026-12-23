@@ -1,0 +1,76 @@
+# kube-proxy opens a NodePort on every node, whatever lbpool says, and ovh02 has
+# a public IP. So: ClusterIP for everything internal, Traefik for the web, and
+# LoadBalancer without NodePorts for the rest (servicelb does not need them,
+# unless the service sets externalTrafficPolicy: Local).
+#
+# Exceptions, listed in both policies as namespace/name:
+#   kube-system/traefik   managed by k3s, public on 80 and 443 anyway
+#   media/jellyfin        public URL on 32553
+#   piracy/emulerr-ed2k   eD2k peers connect from the internet
+#   strata/strata-lan     externalTrafficPolicy: Local, only opens on its node
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: loadbalancer-without-nodeports
+spec:
+  failurePolicy: Fail
+  reinvocationPolicy: Never
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [services]
+  matchConditions:
+    - name: loadbalancer
+      expression: object.spec.?type.orValue("") == "LoadBalancer"
+    - name: not-an-exception
+      expression: >-
+        !((object.metadata.namespace + "/" + object.metadata.name) in
+        ["kube-system/traefik", "media/jellyfin", "piracy/emulerr-ed2k", "strata/strata-lan"])
+  mutations:
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: >-
+          [JSONPatch{op: "add", path: "/spec/allocateLoadBalancerNodePorts", value: false}]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: loadbalancer-without-nodeports
+spec:
+  policyName: loadbalancer-without-nodeports
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: no-nodeports
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [services]
+  matchConditions:
+    - name: not-an-exception
+      expression: >-
+        !((object.metadata.namespace + "/" + object.metadata.name) in
+        ["kube-system/traefik", "media/jellyfin", "piracy/emulerr-ed2k", "strata/strata-lan"])
+  validations:
+    - expression: >-
+        object.spec.?type.orValue("") != "NodePort" &&
+        object.spec.?ports.orValue([]).all(p, p.?nodePort.orValue(0) == 0)
+      message: >-
+        NodePorts open on every node, and ovh02 is on the internet. Use ClusterIP
+        (plus an Ingress), or a LoadBalancer with lbpool and no nodePort.
+        Exceptions go in system/service-exposure/policy.yaml
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: no-nodeports
+spec:
+  policyName: no-nodeports
+  validationActions: [Deny]

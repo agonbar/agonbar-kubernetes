@@ -38,7 +38,7 @@ flowchart LR
 | Distribution | K3s: one cloud server, workers on SBCs, mini PCs and Proxmox VMs |
 | Mesh networking | Tailscale on every node with Headscale as control server; `flannel-iface: tailscale0`, so all pod traffic rides the overlay. NetBird for guest access |
 | Ingress | [Traefik](https://traefik.io/) + [cert-manager](https://cert-manager.io/) (Let's Encrypt, HTTP-01 and DNS-01 through the OVH API) |
-| LoadBalancer IPs | [kube-vip](https://kube-vip.io/) with per-house pools: a Service annotated `svccontroller.k3s.cattle.io/lbpool=aya` only gets IPs from aya nodes, never from the VPS |
+| LoadBalancer IPs | [kube-vip](https://kube-vip.io/) with per-house pools: a Service annotated `svccontroller.k3s.cattle.io/lbpool=aya` only gets IPs from aya nodes, never from the VPS. NodePorts ignore that label, so [`system/service-exposure/`](system/service-exposure/) refuses them |
 | GitOps | ArgoCD app-of-apps (35 Applications, prune + self-heal) with an envsubst CMP sidecar that renders `${BASE_DOMAIN}` |
 | Secrets | [Sealed Secrets](https://github.com/bitnami/sealed-secrets), cluster-wide scope; plaintext never enters git (enforced by gitleaks, see [CI](#ci)) |
 | Storage | [democratic-csi](https://github.com/democratic-csi/democratic-csi) → TrueNAS (iSCSI for RWO, NFS for shared), local-path for latency-sensitive databases, nightly volume snapshots |
@@ -84,7 +84,7 @@ scripts and Traefik regex replacements reach the cluster untouched. See
 │   ├── cert-manager/  democratic-csi/  kube-vip/
 │   ├── snapshots/        # nightly volume snapshots + restore runbook
 │   ├── upgrades/         # System Upgrade Controller plans
-│   ├── node-autotaint/  nodes/  tenants/
+│   ├── node-autotaint/  nodes/  service-exposure/  tenants/
 ├── scripts/              # cluster tooling, one row each in scripts/README.md
 ├── docs/                 # longer write-ups (storage migration, agent notes)
 ├── seal-secrets.sh       # secrets.yaml → sealedsecrets.yaml
