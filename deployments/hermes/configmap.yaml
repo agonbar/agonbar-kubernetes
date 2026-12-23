@@ -415,6 +415,7 @@ data:
     DIGEST_HOUR = 9           # the daily summary, Europe/Madrid
     UPGRADES_PER_DAY = 10     # episodes under 1080p searched for a better copy each day (hunt)
     MISSING_PER_RUN = 8       # missing-episode searches each scan, every 30 min: about 380 a day (hunt)
+    HUNT_BACKOFF_MAX_DAYS = 30  # longest wait between two fruitless searches of the same episode (hunt)
     DISK_MAX_LIST = 20
     VIDEO = (".mkv", ".mp4", ".avi", ".m4v", ".ts", ".webm")
     EXTRA = re.compile(r"(?i)(?:^|[\s_.\-\[\(])(?:NC(?:OP|ED)\w*|OP\d*|ED\d*|PV\d*|Preview|Menu|Trailer|Sample|Extras?|Specials?(?![\s_.\-]Edition)|OVA|OAD|SP\d*)(?=$|[\s_.\-\]\)])")
@@ -2126,10 +2127,13 @@ data:
         return "\n\n".join(parts)
 
 
-    def hunt_list(last):
+    def hunt_list(last, tries, now):
         """Walks the followed shows once. Missing: one search per aired wanted episode, or
         one season search (a pack) when the whole aired season is wanted. Upgrades: the
-        better_wanted episodes whose file is under 1080p. Each list oldest-searched first."""
+        better_wanted episodes whose file is under 1080p.
+        Missing order: fewest fruitless searches first, then the shows with the fewest
+        episodes missing, so small gaps close before long runs. A search that found
+        nothing waits 1, 2, 4... days (at most HUNT_BACKOFF_MAX_DAYS) before the next."""
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         miss, ups = [], []
         for t in get("/api/v1/titles?kind=show")["titles"]:
@@ -2137,7 +2141,8 @@ data:
             if t["kind"] != "show" or not sum(s["kept"] for s in seasons):
                 continue
             tid, want_up = t["id"], sum(s["better_wanted"] for s in seasons)
-            if not sum(s["missing"] for s in seasons) and not want_up:
+            n_miss = sum(s["missing"] for s in seasons)
+            if not n_miss and not want_up:
                 continue
             low = {f["ID"] for f in get(f"/api/v1/titles/{tid}/copies")["files"]
                    if ((f.get("Quality") or {}).get("resolution") or 0) < 1080} if want_up else set()
@@ -2151,12 +2156,15 @@ data:
                         wanted.setdefault(e["season"], []).append(s["id"])
                     elif s["state"] == "better_wanted" and s.get("file_id") in low:
                         ups.append([f"{tid}:{s['id']}", tid, {"slot_id": s["id"]}])
+            n_wanted = sum(map(len, wanted.values()))  # the season counters can lag the slots
             for n, slots in wanted.items():
                 if len(slots) > 1 and len(slots) == aired[n]:
-                    miss.append([f"{tid}:s{n}", tid, {"season": n}])
+                    miss.append([f"{tid}:s{n}", tid, {"season": n}, n_wanted])
                 else:
-                    miss += [[f"{tid}:{x}", tid, {"slot_id": x}] for x in slots]
-        return [sorted(x, key=lambda i: last.get(i[0], 0)) for x in (miss, ups)]
+                    miss += [[f"{tid}:{x}", tid, {"slot_id": x}, n_wanted] for x in slots]
+        due = lambda k: now - last.get(k, 0) >= min(2 ** max(tries.get(k, 0) - 1, 0), HUNT_BACKOFF_MAX_DAYS) * DAY
+        miss = sorted((i for i in miss if due(i[0])), key=lambda i: (tries.get(i[0], 0), i[3]))
+        return miss, sorted(ups, key=lambda i: last.get(i[0], 0))
 
 
     def hunt(st, dry, now):
@@ -2166,20 +2174,25 @@ data:
         under-1080p episodes once a day. The lists are built once a day."""
         h = st.setdefault("hunt", {})
         last = h.setdefault("last", {})  # search key -> when this hunt last searched it
+        tries = h.setdefault("tries", {})  # search key -> searches so far that found nothing
         day = datetime.now(ZoneInfo("Europe/Madrid")).date().isoformat()
         if h.get("day") != day:
-            miss, ups = hunt_list(last)
-            live = {i[0] for i in miss + ups}
+            miss, ups = hunt_list(last, tries, now)
+            # A key still listed was searched and is still wanted; one no longer listed
+            # was found (or is waiting out its backoff, kept by its last search time).
+            keep = {i[0] for i in miss + ups} | {k for k, v in last.items() if now - v < HUNT_BACKOFF_MAX_DAYS * DAY}
             h.update(day=day, queue=miss, ups=ups[:UPGRADES_PER_DAY], sizes=[len(miss), len(ups)],
-                     last={k: v for k, v in last.items() if k in live})
-            last = h["last"]
+                     last={k: v for k, v in last.items() if k in keep},
+                     tries={k: v for k, v in tries.items() if k in keep})
+            last, tries = h["last"], h["tries"]
         take = h["queue"][:MISSING_PER_RUN] + h["ups"]
         if dry:
             return take
-        for key, tid, body in take:
+        for key, tid, body, *_ in take:
             status, _ = api("POST", f"/api/v1/titles/{tid}/search", body)
             if status == 202:
                 last[key] = now
+                tries[key] = tries.get(key, 0) + 1
         h["queue"], h["ups"] = h["queue"][MISSING_PER_RUN:], []
         return take
 
