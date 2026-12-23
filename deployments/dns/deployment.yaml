@@ -22,6 +22,9 @@ spec:
     metadata:
       labels:
         app: adguard
+      annotations:
+        # La config y el Secret se leen al arrancar: cambia la fecha al tocarlos.
+        config-rev: "2026-12-23.1"
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
