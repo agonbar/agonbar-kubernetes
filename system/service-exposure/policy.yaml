@@ -4,8 +4,6 @@
 # unless the service sets externalTrafficPolicy: Local).
 #
 # Exceptions, listed in both policies as namespace/name:
-#   kube-system/traefik   managed by k3s, public on 80 and 443 anyway
-#   media/jellyfin        public URL on 32553
 #   piracy/emulerr-ed2k   eD2k peers connect from the internet
 #   strata/strata-lan     externalTrafficPolicy: Local, only opens on its node
 apiVersion: admissionregistration.k8s.io/v1
@@ -27,7 +25,7 @@ spec:
     - name: not-an-exception
       expression: >-
         !((object.metadata.namespace + "/" + object.metadata.name) in
-        ["kube-system/traefik", "media/jellyfin", "piracy/emulerr-ed2k", "strata/strata-lan"])
+        ["piracy/emulerr-ed2k", "strata/strata-lan"])
   mutations:
     - patchType: JSONPatch
       jsonPatch:
@@ -57,7 +55,7 @@ spec:
     - name: not-an-exception
       expression: >-
         !((object.metadata.namespace + "/" + object.metadata.name) in
-        ["kube-system/traefik", "media/jellyfin", "piracy/emulerr-ed2k", "strata/strata-lan"])
+        ["piracy/emulerr-ed2k", "strata/strata-lan"])
   validations:
     - expression: >-
         object.spec.?type.orValue("") != "NodePort" &&
