@@ -1,23 +1,6 @@
 kind: Service
 apiVersion: v1
 metadata:
-  name: ps4-host-lb
-  namespace: ps4
-  labels:
-    svccontroller.k3s.cattle.io/lbpool: lamg
-spec:
-  type: LoadBalancer
-  selector:
-    app: ps4-host
-  ports:
-    - protocol: TCP
-      port: 8135
-      targetPort: 80
-      name: http
----
-kind: Service
-apiVersion: v1
-metadata:
   name: ps4-host-aya
   namespace: ps4
   labels:
@@ -27,6 +10,9 @@ metadata:
     svccontroller.k3s.cattle.io/tolerations: '[{"key":"dedicated","operator":"Equal","value":"media","effect":"NoSchedule"}]'
 spec:
   type: LoadBalancer
+  # Without this kube-proxy also opens a random port on every node, lbpool or
+  # not, and ovh02 has a public IP.
+  allocateLoadBalancerNodePorts: false
   selector:
     app: ps4-host
   ports:

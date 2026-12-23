@@ -51,7 +51,7 @@ metadata:
   name: mautrix-whatsapp
   namespace: matrix
 spec:
-  type: NodePort
+  type: ClusterIP
 
   selector:
     app: whatsapp

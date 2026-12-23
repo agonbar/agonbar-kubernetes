@@ -85,7 +85,7 @@ metadata:
   name: postgre
   namespace: immich
 spec:
-  type: NodePort
+  type: ClusterIP
 
   selector:
     app: postgre 

@@ -52,7 +52,7 @@ metadata:
   name: redis
   namespace: immich
 spec:
-  type: NodePort
+  type: ClusterIP
 
   selector:
     app: redis

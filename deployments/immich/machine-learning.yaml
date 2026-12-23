@@ -99,7 +99,7 @@ metadata:
   name: machine-learning 
   namespace: immich
 spec:
-  type: NodePort
+  type: ClusterIP
 
   selector:
     app: machine-learning 
