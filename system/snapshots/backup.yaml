@@ -863,6 +863,8 @@ data:
 
     # holyarrs is replacing sonarr, radarr and lidarr.
     backup_local_path_pvc piracy holyarrs-config
+    # The daily history HolyArrs itself does not keep.
+    backup_pvc piracy holyarrs-stats-data
 
     # BACKUP_ONLY sirve para relanzar un volumen suelto, asi que ahi la cobertura
     # no significa nada y el chequeo no aplica.
