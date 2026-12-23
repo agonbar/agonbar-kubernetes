@@ -413,7 +413,8 @@ data:
     RAN_OUT_DAYS = 7          # a ran-out episode or movie is searched again once a day; after this long it stops looking
     RAN_OUT_KEEP_S = 3 * DAY  # a slot out of ran_out this long (found a release) starts its clock again
     DIGEST_HOUR = 9           # the daily summary, Europe/Madrid
-    UPGRADES_PER_DAY = 10     # episodes under 1080p searched for a better copy each day (upgrade_hunt)
+    UPGRADES_PER_DAY = 10     # episodes under 1080p searched for a better copy each day (hunt)
+    MISSING_PER_RUN = 8       # missing-episode searches each scan, every 30 min: about 380 a day (hunt)
     DISK_MAX_LIST = 20
     VIDEO = (".mkv", ".mp4", ".avi", ".m4v", ".ts", ".webm")
     EXTRA = re.compile(r"(?i)(?:^|[\s_.\-\[\(])(?:NC(?:OP|ED)\w*|OP\d*|ED\d*|PV\d*|Preview|Menu|Trailer|Sample|Extras?|Specials?(?![\s_.\-]Edition)|OVA|OAD|SP\d*)(?=$|[\s_.\-\]\)])")
@@ -2125,47 +2126,73 @@ data:
         return "\n\n".join(parts)
 
 
-    def upgrade_hunt(st, dry, now):
-        """HolyArrs' daily missing search leaves better copies out (missing_search_better
-        off), so the missing episodes get its whole quota. This searches a few episodes
-        under 1080p a day, the ones searched longest ago first. 1080p and up are left alone."""
-        h = st.setdefault("upgrades", {})
-        day = datetime.now(ZoneInfo("Europe/Madrid")).date().isoformat()
-        if h.get("day") == day:
-            return []
-        last = h.setdefault("last", {})  # slot id -> when this hunt last searched it
-        cand = []
+    def hunt_list(last):
+        """Walks the followed shows once. Missing: one search per aired wanted episode, or
+        one season search (a pack) when the whole aired season is wanted. Upgrades: the
+        better_wanted episodes whose file is under 1080p. Each list oldest-searched first."""
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        miss, ups = [], []
         for t in get("/api/v1/titles?kind=show")["titles"]:
             seasons = [s for s in (t.get("show") or {}).get("seasons", []) if s["number"]]
-            if t["kind"] != "show" or not sum(s["better_wanted"] for s in seasons) or not sum(s["kept"] for s in seasons):
+            if t["kind"] != "show" or not sum(s["kept"] for s in seasons):
                 continue
-            low = {f["ID"] for f in get(f"/api/v1/titles/{t['id']}/copies")["files"]
-                   if ((f.get("Quality") or {}).get("resolution") or 0) < 1080}
-            if not low:
+            tid, want_up = t["id"], sum(s["better_wanted"] for s in seasons)
+            if not sum(s["missing"] for s in seasons) and not want_up:
                 continue
-            cand += [(last.get(str(s["id"]), 0), t["id"], s["id"])
-                     for e in get(f"/api/v1/titles/{t['id']}/episodes")["episodes"] if e["season"]
-                     for s in e["slots"] if s["state"] == "better_wanted" and s.get("file_id") in low]
-        picked = sorted(cand)[:UPGRADES_PER_DAY]
+            low = {f["ID"] for f in get(f"/api/v1/titles/{tid}/copies")["files"]
+                   if ((f.get("Quality") or {}).get("resolution") or 0) < 1080} if want_up else set()
+            wanted, aired = {}, {}
+            for e in get(f"/api/v1/titles/{tid}/episodes")["episodes"]:
+                if not e["season"] or not (e.get("air_date") or "z") <= now_iso:
+                    continue
+                for s in e["slots"]:
+                    aired[e["season"]] = aired.get(e["season"], 0) + 1
+                    if s["state"] == "wanted":
+                        wanted.setdefault(e["season"], []).append(s["id"])
+                    elif s["state"] == "better_wanted" and s.get("file_id") in low:
+                        ups.append([f"{tid}:{s['id']}", tid, {"slot_id": s["id"]}])
+            for n, slots in wanted.items():
+                if len(slots) > 1 and len(slots) == aired[n]:
+                    miss.append([f"{tid}:s{n}", tid, {"season": n}])
+                else:
+                    miss += [[f"{tid}:{x}", tid, {"slot_id": x}] for x in slots]
+        return [sorted(x, key=lambda i: last.get(i[0], 0)) for x in (miss, ups)]
+
+
+    def hunt(st, dry, now):
+        """HolyArrs' own missing search runs every 6 h at least and fires all its searches
+        at once, so episodes are left out of it (missing_search_shows off) and searched
+        here instead, a few each scan: MISSING_PER_RUN every 30 min, UPGRADES_PER_DAY
+        under-1080p episodes once a day. The lists are built once a day."""
+        h = st.setdefault("hunt", {})
+        last = h.setdefault("last", {})  # search key -> when this hunt last searched it
+        day = datetime.now(ZoneInfo("Europe/Madrid")).date().isoformat()
+        if h.get("day") != day:
+            miss, ups = hunt_list(last)
+            live = {i[0] for i in miss + ups}
+            h.update(day=day, queue=miss, ups=ups[:UPGRADES_PER_DAY], sizes=[len(miss), len(ups)],
+                     last={k: v for k, v in last.items() if k in live})
+            last = h["last"]
+        take = h["queue"][:MISSING_PER_RUN] + h["ups"]
         if dry:
-            return picked
-        for _, tid, sid in picked:
-            status, _ = api("POST", f"/api/v1/titles/{tid}/search", {"slot_id": sid})
+            return take
+        for key, tid, body in take:
+            status, _ = api("POST", f"/api/v1/titles/{tid}/search", body)
             if status == 202:
-                last[str(sid)] = now
-        live = {str(c[2]) for c in cand}
-        h.update(day=day, last={k: v for k, v in last.items() if k in live}, low=len(cand))
-        return picked
+                last[key] = now
+        h["queue"], h["ups"] = h["queue"][MISSING_PER_RUN:], []
+        return take
 
 
     def scan(st, qb, dry=False):
         """One pass. Fixes the auto cases, asks once about a new case that needs a person,
         and once a day (DIGEST_HOUR) sends the summary. Prints only when there is news."""
         now = time.time()
+        st.pop("upgrades", None)  # the first version of hunt (2026-12-23)
         try:
-            upgrade_hunt(st, dry, now)
-        except Exception as e:  # the hunt is a nicety: it never stops the scan
-            st.setdefault("upgrades", {})["error"] = f"{type(e).__name__}: {str(e)[:200]}"
+            hunt(st, dry, now)
+        except Exception as e:  # a failed hunt never stops the scan
+            st.setdefault("hunt", {})["error"] = f"{type(e).__name__}: {str(e)[:200]}"
         cur = cases(qb, st["probes"], st["swaps"], st["ran_out"])
         props = st["proposals"]
         for p in props.values():
