@@ -266,7 +266,7 @@ data:
         return r.action == "accept" and r.data.respuesta == "Sí"
 
 
-    NO = "NO HECHO: la persona no lo ha confirmado. No lo repitas si no te lo vuelve a pedir."
+    NO = "NO HECHO: ha dicho que no o no ha contestado a tiempo; no sabes cuál, así que no digas que dijo que no. No lo repitas si no te lo vuelve a pedir."
 
 
     async def registry():
@@ -324,8 +324,11 @@ data:
     @mcp.tool()
     async def historial(entity_id: str, horas: int = 24) -> str:
         """Cambios de una entidad en las últimas horas (máximo 240)."""
-        start = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=min(max(horas, 1), 240))
-        q = f"/api/history/period/{start.strftime('%Y-%m-%dT%H:%M:%SZ')}?filter_entity_id={entity_id}&minimal_response&no_attributes"
+        now = dt.datetime.now(dt.timezone.utc)
+        start = now - dt.timedelta(hours=min(max(horas, 1), 240))
+        # Without end_time Home Assistant returns only the first 24 h after start.
+        q = (f"/api/history/period/{start.strftime('%Y-%m-%dT%H:%M:%SZ')}?end_time={now.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+             f"&filter_entity_id={entity_id}&minimal_response&no_attributes")
         h = await rest("GET", q)
         pts = [(p["last_changed"][:19], p["state"]) for p in (h[0] if h else [])]
         if not pts:

@@ -62,6 +62,9 @@ spec:
               hermes config set mcp_servers.taller.timeout 600
               # He was told to type /new when a chat goes wrong: no extra question.
               hermes config set approvals.destructive_slash_confirm false
+              # Confirmations wait this long, not casa's elicitation.timeout;
+              # the default is 90 s.
+              hermes config set agent.clarify_timeout 540
               hermes config set display.language es
               # "Working, 6 min" notices, which are not translated.
               hermes config set display.long_running_notifications false
