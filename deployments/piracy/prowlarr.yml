@@ -134,7 +134,7 @@ metadata:
   name: prowlarr-https
   namespace: piracy
   annotations:
-    cert-manager.io/cluster-issuer: letsencrypt-prod
+    cert-manager.io/cluster-issuer: letsencrypt-dns-ovh
 spec:
   ingressClassName: traefik
   rules:

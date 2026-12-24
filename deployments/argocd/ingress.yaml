@@ -6,6 +6,7 @@ metadata:
 spec:
   entryPoints:
     - websecure
+    - vpn
   routes:
     - kind: Rule
       match: Host(`argocd.${BASE_DOMAIN}`)
@@ -35,5 +36,5 @@ spec:
     - argocd.${BASE_DOMAIN}
   secretName: argocd.${BASE_DOMAIN}
   issuerRef:
-    name: letsencrypt-prod
+    name: letsencrypt-dns-ovh
     kind: ClusterIssuer

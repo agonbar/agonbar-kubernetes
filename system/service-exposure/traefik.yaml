@@ -1,4 +1,11 @@
 # k3s installs Traefik from its bundled chart; this only adds to its values.
+#
+# The vpn entry point is for admin sites. It is not in the chart's Service, so
+# servicelb never opens it on a public address: only traefik-vpn below reaches
+# it, on ovh02's Tailscale IP. To move a site there, set on its Ingress:
+#   traefik.ingress.kubernetes.io/router.entrypoints: vpn
+#   cert-manager.io/cluster-issuer: letsencrypt-dns-ovh   (HTTP-01 cannot reach it)
+# and point its DNS record at 100.72.0.34 (the zone's wildcard is the public IP).
 apiVersion: helm.cattle.io/v1
 kind: HelmChartConfig
 metadata:
@@ -9,3 +16,32 @@ spec:
     service:
       spec:
         allocateLoadBalancerNodePorts: false
+    ports:
+      vpn:
+        port: 8444
+        exposedPort: 8444
+        protocol: TCP
+        expose:
+          default: false
+        http:
+          tls:
+            enabled: true
+---
+# kube-proxy answers on this IP before servicelb's hostPort 443 does.
+apiVersion: v1
+kind: Service
+metadata:
+  name: traefik-vpn
+  namespace: kube-system
+spec:
+  type: ClusterIP
+  externalIPs:
+    - 100.72.0.34
+  selector:
+    app.kubernetes.io/instance: traefik-kube-system
+    app.kubernetes.io/name: traefik
+  ports:
+    - name: https
+      port: 443
+      protocol: TCP
+      targetPort: 8444
