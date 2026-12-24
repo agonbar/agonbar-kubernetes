@@ -5,7 +5,6 @@ metadata:
   namespace: argocd
 spec:
   entryPoints:
-    - websecure
     - vpn
   routes:
     - kind: Rule

@@ -142,6 +142,7 @@ metadata:
   namespace: piracy
   annotations:
     cert-manager.io/cluster-issuer: letsencrypt-dns-ovh
+    traefik.ingress.kubernetes.io/router.entrypoints: vpn
 spec:
   ingressClassName: traefik
   rules:
