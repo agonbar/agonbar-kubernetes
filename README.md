@@ -117,7 +117,7 @@ Each namespace directory holds a `namespace.yaml`, the app manifests and a
 | `subspace` | Fallback WireGuard VPN, switched off |
 | `ps4-host` | Self-hosted payload page for a PS4 |
 | `cert-issuer` | cert-manager ClusterIssuers (HTTP-01 and DNS-01) |
-| `external-dns` | DNS records of the sites that only answer on Tailscale |
+| `external-dns` | DNS records of the sites that only answer on NetBird |
 | `argocd` | ArgoCD's own ingress, rendered by the plugin |
 
 ## How the bootstrap works

@@ -1,7 +1,7 @@
-# Writes the DNS records of the sites that only answer on Tailscale.
+# Writes the DNS records of the sites that only answer on NetBird.
 #
 # It reads the Ingresses on Traefik's vpn entry point and points each host at
-# ovh02's Tailscale IP. Public sites need nothing: the zone's wildcard covers
+# the traefik-vpn Service, which NetBird routes. Public sites need nothing: the zone's wildcard covers
 # them. When the VPN changes, --default-targets is the only line to edit here.
 #
 # It only changes records it owns, marked by an extdns-a-<name> TXT next to them.
@@ -69,7 +69,7 @@ spec:
             - --source=ingress
             - --annotation-filter=traefik.ingress.kubernetes.io/router.entrypoints=vpn
             - --domain-filter=${BASE_DOMAIN}
-            - --default-targets=100.72.0.34
+            - --default-targets=10.43.155.208
             - --force-default-targets
             - --managed-record-types=A
             - --policy=sync

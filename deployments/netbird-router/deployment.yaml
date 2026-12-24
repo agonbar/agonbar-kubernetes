@@ -30,6 +30,10 @@
 #     tcp/8095 (API and web UI only, not the 8097 stream), and
 #     `aya.svc.cluster.local` in `lamg-knowledge-dns` [2026-11-28]. For the Music
 #     panel of the herdr app on t480. Same script.
+#   - Resource `traefik-vpn` = host 10.43.155.208/32 (kube-system/traefik-vpn),
+#     group `lamg-traefik-vpn`, policy `adrian-to-lamg-traefik-vpn` tcp/443
+#     [2026-12-24]. The admin sites; see system/service-exposure/traefik.yaml.
+#     Same script.
 #
 # Coexists with the Headscale path (the vault-mcp tailscale sidecar +
 # autogroup:self) — this is additive, nothing on the Headscale side changes.

@@ -133,7 +133,7 @@ spec:
       hosts:
         - bitwarden.${BASE_DOMAIN}
 
-# The admin panel only answers on Tailscale, at bitwarden-admin.
+# The admin panel only answers on NetBird, at bitwarden-admin.
 ---
 apiVersion: traefik.io/v1alpha1
 kind: Middleware

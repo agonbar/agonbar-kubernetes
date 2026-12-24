@@ -2,10 +2,10 @@
 #
 # The vpn entry point is for admin sites. It is not in the chart's Service, so
 # servicelb never opens it on a public address: only traefik-vpn below reaches
-# it, on ovh02's Tailscale IP. To move a site there, set on its Ingress:
+# it, and only my own NetBird peers reach that. To move a site there, set on its Ingress:
 #   traefik.ingress.kubernetes.io/router.entrypoints: vpn
 #   cert-manager.io/cluster-issuer: letsencrypt-dns-ovh   (HTTP-01 cannot reach it)
-# and point its DNS record at 100.72.0.34 (the zone's wildcard is the public IP):
+# and point its DNS record at 10.43.155.208 (the zone's wildcard is the public IP):
 # scripts/ovh-dns.sh, until deployments/external-dns has its token and does it.
 apiVersion: helm.cattle.io/v1
 kind: HelmChartConfig
@@ -28,7 +28,8 @@ spec:
           tls:
             enabled: true
 ---
-# kube-proxy answers on this IP before servicelb's hostPort 443 does.
+# NetBird routes this ClusterIP (resource traefik-vpn, see
+# deployments/netbird-router) and the DNS records point at it, so it is fixed.
 apiVersion: v1
 kind: Service
 metadata:
@@ -36,8 +37,7 @@ metadata:
   namespace: kube-system
 spec:
   type: ClusterIP
-  externalIPs:
-    - 100.72.0.34
+  clusterIP: 10.43.155.208
   selector:
     app.kubernetes.io/instance: traefik-kube-system
     app.kubernetes.io/name: traefik
