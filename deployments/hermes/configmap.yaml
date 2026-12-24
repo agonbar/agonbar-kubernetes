@@ -169,6 +169,7 @@ data:
 
     The SSH key only runs hermes-herdr.py there (dotfiles, scripts/homelab/hermes-herdr).
     """
+    import os
     import shlex
     import subprocess
     import sys
@@ -182,6 +183,8 @@ data:
     text = None
     if cmd == "new" and len(args) in (2, 3):
         text = open(args.pop(1)).read()
+        if len(args) == 2:  # the pod's shell already turned ~ into its own home
+            args[1] = args[1].replace(os.path.expanduser("~"), "~", 1).replace("~", "/home/agonbar", 1)
     elif cmd == "send" and len(args) == 2:
         text = open(args.pop(1)).read()
     elif not (cmd == "threads" or cmd == "read" and len(args) == 1):
