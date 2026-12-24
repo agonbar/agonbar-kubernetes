@@ -5,7 +5,8 @@
 # it, on ovh02's Tailscale IP. To move a site there, set on its Ingress:
 #   traefik.ingress.kubernetes.io/router.entrypoints: vpn
 #   cert-manager.io/cluster-issuer: letsencrypt-dns-ovh   (HTTP-01 cannot reach it)
-# and point its DNS record at 100.72.0.34 (the zone's wildcard is the public IP).
+# and point its DNS record at 100.72.0.34 (the zone's wildcard is the public IP):
+# scripts/ovh-dns.sh, until deployments/external-dns has its token and does it.
 apiVersion: helm.cattle.io/v1
 kind: HelmChartConfig
 metadata:

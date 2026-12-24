@@ -43,6 +43,7 @@ not listed in this README, so adding one is a deliberate decision.
 | `netbird-jellyfin-relay-setup.sh` | NetBird management side of `deployments/jellyfin-relay` (remote Jellyfin behind ovh02:8097). |
 | `ovh-dns.sh` | Manages records in the cluster's DNS zone through the OVH API. |
 | `ovh-dns-token-wizard.sh` | Walks through creating the OVH API token `ovh-dns.sh` needs. |
+| `external-dns-token.sh` | Creates and seals the OVH API token of `deployments/external-dns`. |
 | `wizard-argocd-github-token.sh` | Walks through creating the GitHub token ArgoCD pulls this repo with. |
 
 ## Apps

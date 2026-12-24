@@ -1,0 +1,91 @@
+# Writes the DNS records of the sites that only answer on Tailscale.
+#
+# It reads the Ingresses on Traefik's vpn entry point and points each host at
+# ovh02's Tailscale IP. Public sites need nothing: the zone's wildcard covers
+# them. When the VPN changes, --default-targets is the only line to edit here.
+#
+# It only changes records it owns, marked by an extdns-a-<name> TXT next to them.
+#
+# replicas is 0 until its own OVH token exists: cert-manager's cannot list
+# zones, which external-dns needs. scripts/external-dns-token.sh creates it.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: external-dns
+  namespace: external-dns
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: external-dns
+rules:
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: external-dns
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: external-dns
+subjects:
+  - kind: ServiceAccount
+    name: external-dns
+    namespace: external-dns
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: external-dns
+  namespace: external-dns
+spec:
+  replicas: 0
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: external-dns
+  template:
+    metadata:
+      labels:
+        app: external-dns
+    spec:
+      serviceAccountName: external-dns
+      nodeSelector:
+        kubernetes.io/hostname: ovh02
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: external-dns
+          image: registry.k8s.io/external-dns/external-dns:v0.24.0
+          args:
+            - --provider=ovh
+            - --source=ingress
+            - --annotation-filter=traefik.ingress.kubernetes.io/router.entrypoints=vpn
+            - --domain-filter=${BASE_DOMAIN}
+            - --default-targets=100.72.0.34
+            - --force-default-targets
+            - --managed-record-types=A
+            - --policy=sync
+            - --registry=txt
+            - --txt-owner-id=lamg
+            - --txt-prefix=extdns-
+            - --interval=5m
+            - --events
+          envFrom:
+            - secretRef:
+                name: external-dns-ovh
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: {cpu: 5m, memory: 48Mi}
+            limits: {memory: 128Mi}
