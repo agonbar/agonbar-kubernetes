@@ -131,21 +131,22 @@ spec:
               # the key unrecognized, which is wrong.
               hermes config set agent.reasoning_effort high
 
-              # agent-status: Hermes reports on the user's coding agents through
-              # one read-only script. Its two secrets go to files because the
-              # terminal tool strips the env before it runs anything. The Paseo
-              # one is the daemon password, which can do everything; only the
-              # script reads it, the model never gets Paseo's MCP tools.
-              mkdir -p /opt/data/skills/agent-status /opt/data/.config/paperclip /opt/data/.config/paseo
-              rm -f /opt/data/skills/agent-status/paperclip-status.py
-              cp /config/agent-status-skill.md /opt/data/skills/agent-status/SKILL.md
-              cp /config/agent-status.py /opt/data/skills/agent-status/agent-status.py
+              # herdr: Hermes opens, reads and answers the user's Claude threads
+              # on work-vm-00. The key goes to a file because the terminal tool
+              # strips the env; over there it can only run hermes-herdr.py.
+              rm -rf /opt/data/skills/agent-status /opt/data/skills/agent-status.rollback-broken \
+                /opt/data/.config/paseo /opt/data/.config/paperclip
+              # Hermes wrote itself a Paseo skill; keep a copy out of its sight.
+              [ ! -d /opt/data/skills/paseo-delegation ] || mv /opt/data/skills/paseo-delegation /opt/data/backups/
+              mkdir -p /opt/data/skills/herdr /opt/data/.config/herdr
+              cp /config/herdr-skill.md /opt/data/skills/herdr/SKILL.md
+              cp /config/herdr.py /opt/data/skills/herdr/herdr.py
+              cp /config/herdr-known-hosts /opt/data/.config/herdr/known_hosts
               umask 077
-              printf %s "$PAPERCLIP_BOARD_KEY" > /opt/data/.config/paperclip/board-key
-              printf %s "$MCP_PASEO_API_KEY" > /opt/data/.config/paseo/password
+              printf '%s\n' "$HERDR_SSH_KEY" > /opt/data/.config/herdr/id_ed25519
               umask 022
               # The agent's terminal runs as hermes (10000), not root.
-              chown -R 10000:10000 /opt/data/.config/paperclip /opt/data/.config/paseo
+              chown -R 10000:10000 /opt/data/.config/herdr
 
               # holyarrs: the media steward. The skill dir stays root-owned so
               # the agent cannot rewrite the script or its allowlist. The cron
@@ -201,16 +202,11 @@ spec:
                 chmod +x /opt/data/.local/bin/kubectl
               fi
           env:
-            - name: PAPERCLIP_BOARD_KEY
+            - name: HERDR_SSH_KEY
               valueFrom:
                 secretKeyRef:
                   name: hermes-env
-                  key: PAPERCLIP_BOARD_KEY
-            - name: MCP_PASEO_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: hermes-env
-                  key: MCP_PASEO_API_KEY
+                  key: HERDR_SSH_KEY
             - name: HOLYARRS_API_KEY
               valueFrom:
                 secretKeyRef:
