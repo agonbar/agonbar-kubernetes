@@ -22,7 +22,7 @@ spec:
       nodeSelector: {kubernetes.io/hostname: kubernetes-10}
       containers:
         - name: module
-          image: gitea.adriangonzalezbarbosa.eu/agonbar/holyarrs-subs-ai:0.3.8
+          image: gitea.adriangonzalezbarbosa.eu/agonbar/holyarrs-subs-ai:0.3.9
           args: [module]
           env:
             - {name: LLM_URL, value: "http://strata.strata.svc.cluster.local:8080/v1"}
@@ -59,7 +59,7 @@ spec:
       nodeSelector: {kubernetes.io/hostname: nas02-k3s}
       containers:
         - name: module
-          image: gitea.adriangonzalezbarbosa.eu/agonbar/holyarrs-subs-ai:0.3.8
+          image: gitea.adriangonzalezbarbosa.eu/agonbar/holyarrs-subs-ai:0.3.9
           args: [module]
           env:
             - {name: LLM_URL, value: "http://100.72.0.76:8080/v1"}
