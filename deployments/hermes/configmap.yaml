@@ -305,6 +305,12 @@ data:
     MISSING_PER_RUN = 8       # missing-episode searches each scan, every 30 min: about 380 a day (hunt)
     HUNT_BACKOFF_MAX_DAYS = 30  # longest wait between two fruitless searches of the same episode (hunt)
     DISK_MAX_LIST = 20
+    # qBittorrent's slots: open while the SSD has room, back to the old values when it is low.
+    # Nothing else may be written to its preferences.
+    SLOTS_OPEN = {"max_active_downloads": 10, "max_active_torrents": 80}
+    SLOTS_LOW = {"max_active_downloads": 6, "max_active_torrents": 40}
+    BIG_GB = 50               # a waiting download over this goes last in qBittorrent's queue
+    BIG_NEAR = 100            # ... moved back whenever it is this close to the front
     VIDEO = (".mkv", ".mp4", ".avi", ".m4v", ".ts", ".webm")
     EXTRA = re.compile(r"(?i)(?:^|[\s_.\-\[\(])(?:NC(?:OP|ED)\w*|OP\d*|ED\d*|PV\d*|Preview|Menu|Trailer|Sample|Extras?|Specials?(?![\s_.\-]Edition)|OVA|OAD|SP\d*)(?=$|[\s_.\-\]\)])")
 
@@ -341,6 +347,7 @@ data:
         "broken": "notice",         # the script failed on this case; the rest went on
         "stuck": "ask",             # swaps keep landing on another arc: stop searching those episodes
         "disk": "auto",             # torrents SSD low: delete imported torrents, biggest first, to threshold + margin
+        "disk_seeded": "auto",      # SSD not low: delete imported torrents that already finished seeding
         "disk_failed": "auto",      # still low after that: delete failed downloads (rejected, never imported)
         "disk_none": "notice",      # torrents SSD low and nothing safe to delete
         "health": "notice",         # only once unhealthy for 12 h without a break (WAIT)
@@ -354,6 +361,9 @@ data:
         "series_pack": "auto",      # still ran out, show of several seasons, no season pack: choose the refused whole-series pack (series_pack_multi)
         "pack_top": "auto",         # the pack ran_out_pack chose waits in qBittorrent's queue: put it first
         "queue_top": "auto",        # idle torrents hold qBittorrent's active slots: move waiting ones with seeds ahead
+        "queue_big": "auto",        # a download over BIG_GB near the front of the queue: put it last
+        "slots_open": "auto",       # the SSD has room: SLOTS_OPEN
+        "slots_low": "auto",        # the SSD is low: SLOTS_LOW
         "dead_torrents": "auto",    # torrents at 0 % for a day with no live download: delete (frees qBittorrent active slots)
         "orphan_import": "auto",    # a failed download's torrent finished later: import its files 1:1 into the empty slots, then delete it
         "orphan_check": "ask",      # same, but mapping, length, score or audio language check failed
@@ -361,7 +371,7 @@ data:
     }
 
     SUPERSEDE = {"paused", "movie_ok", "movie_wrong", "held_lang_ok", "held_lang_better", "held_lang_wrong", "held_nosubs", "held_subs_ok", "pack_ok", "pack_better", "wrongseries", "redundant", "stalled_partial", "disk"}
-    RECUR_OK = {"paused", "disk", "disk_failed", "dead_torrents", "queue_top"}  # auto again when the case comes back; other types ask the second time
+    RECUR_OK = {"paused", "disk", "disk_seeded", "disk_failed", "dead_torrents", "queue_top", "queue_big", "slots_open", "slots_low"}  # auto again when the case comes back; other types ask the second time
     FAMILY = {"held_retry": "held"}  # changing within a family is not news: no new question
     SWAP_TYPES = {"wrongseries", "wrongseries_dl"}
     SWAPS_PER_SLOT_DAY = 3   # past this many automatic swaps of one slot in 24 h, ask: something keeps choosing badly
@@ -394,7 +404,8 @@ data:
          lambda b: isinstance(b, dict) and set(b) == {"force", "slot_id"} and b["force"] is True and isinstance(b["slot_id"], int)),
         ("qbit", "POST", re.compile(r"^/api/v2/torrents/delete$"),
          lambda b: isinstance(b, dict) and set(b) == {"hash"} and re.fullmatch(r"[0-9a-f]{40}", b["hash"] or "")),
-        ("qbit", "POST", re.compile(r"^/api/v2/torrents/topPrio$"),
+        ("qbit", "POST", re.compile(r"^/api/v2/app/setPreferences$"), lambda b: b in (SLOTS_OPEN, SLOTS_LOW)),
+        ("qbit", "POST", re.compile(r"^/api/v2/torrents/(?:top|bottom)Prio$"),
          lambda b: isinstance(b, dict) and set(b) == {"hash"} and re.fullmatch(r"[0-9a-f]{40}", b["hash"] or "")),
         ("qbit", "POST", re.compile(r"^/api/v2/torrents/delete$"),
          lambda b: isinstance(b, dict) and set(b) == {"hash", "dead"} and b["dead"] is True and re.fullmatch(r"[0-9a-f]{40}", b["hash"] or "")),
@@ -843,6 +854,17 @@ data:
         """A download's stable name in case keys. Id 0 is a torrent HolyArrs sees but has
         no download for, so the hash names it (several share id 0)."""
         return f"dl{d['id']}" if d["id"] else f"h{(d.get('hash') or d.get('name') or '')[:12].lower()}"
+
+
+    def full_view():
+        """Every download with its id, phase and episodes, as {hash: [downloads]}. The plain view
+        gives finished ones without id or episodes, and calls refused ones done (2026-12-28: the
+        SSD cleanup saw almost nothing to delete)."""
+        by = {}
+        for d in get("/api/v1/downloads/view?limit=5000")["downloads"]:
+            if d.get("hash") and not d.get("outside"):
+                by.setdefault(d["hash"].lower(), []).append(d)
+        return by
 
 
     def imported(d):
@@ -1710,20 +1732,22 @@ data:
         # a full SSD stops every download, which costs more than a rejected release's data.
         free = qb.get("/api/v2/sync/maindata")["server_state"]["free_space_on_disk"]
         freed = 0
+        rows = full_view()
+        # stuck: 1a may still import from it. Every download of the torrent must be imported.
+        spent = lambda h: all(d["phase"] == "done" and imported(d) and d.get("title_id") not in stuck for d in rows[h])
         if free < DISK_MIN_FREE_GB * 1e9:
             target = (DISK_MIN_FREE_GB + DISK_MARGIN_GB) * 1e9
             tors = {t["hash"].lower(): t for t in qb.get("/api/v2/torrents/info")}
-            owner = {d["hash"].lower(): d for d in mine if d.get("hash")}
+            owner = {h: ds[0] for h, ds in rows.items()}
             on_disk = lambda t: t["size"] if t["progress"] >= 1 else (t.get("completed") or t["downloaded"])
             use = {}
             for h, t in tors.items():
                 d = owner.get(h)
-                k = {"needs_a_decision": "esperando decisión", "done": "ya importado", "failed": "fallidas"}.get(d["phase"], "de HolyArrs en curso") if d else f"de {t['category'] or 'sin categoría'}"
+                k = {"needs_a_decision": "esperando decisión", "done": "ya importado", "failed": "fallidas", "import_refused": "fallidas"}.get(d["phase"], "de HolyArrs en curso") if d else f"de {t['category'] or 'sin categoría'}"
                 use[k] = use.get(k, 0) + on_disk(t)
             usage = ", ".join(f"{gb(v)} {k}" for k, v in sorted(use.items(), key=lambda x: -x[1]))
             head = f"SSD de torrents con {gb(free)} libres (aviso por debajo de {DISK_MIN_FREE_GB:g} GB). Ocupan: {usage}"
-            done = sorted((tors[h] for h, d in owner.items() if d["phase"] == "done" and h in tors and tors[h]["progress"] >= 1
-                           and imported(d) and d.get("title_id") not in stuck), key=lambda t: -t["size"])  # stuck: 1a may still import from it
+            done = sorted((tors[h] for h in rows if h in tors and tors[h]["progress"] >= 1 and spent(h)), key=lambda t: -t["size"])
             cand = []
             for t in done:
                 if free + freed >= target or len(cand) >= DISK_MAX_LIST:
@@ -1738,7 +1762,8 @@ data:
                                  "calls": [call("POST", "/api/v2/torrents/delete", {"hash": t["hash"].lower()}, "qbit") for t in cand]}]}
             if free + freed < DISK_MIN_FREE_GB * 1e9:
                 gone = lambda d: d["phase"] in ("failed", "import_refused") or (d["phase"] == "needs_a_decision" and d["id"] in TURNED)
-                failed = sorted(((on_disk(tors[h]), d) for h, d in owner.items() if gone(d) and d["id"] and h in tors and on_disk(tors[h]) > 0),
+                failed = sorted(((on_disk(tors[h]), d) for h, d in owner.items()
+                                 if all(gone(x) and x.get("title_id") not in stuck for x in rows[h]) and d["id"] and h in tors and on_disk(tors[h]) > 0),
                                 key=lambda x: -x[0])
                 if failed:
                     size = sum(s for s, _ in failed)
@@ -1755,6 +1780,31 @@ data:
                                                for _, d in failed]}]}
                 elif not cand:
                     out["disk:none"] = {"type": "disk_none", "text": head + ". No hay torrents ya importados ni fallidos que borrar.", "options": []}
+
+        else:
+            # Not low: an imported torrent that already stopped seeding (qBittorrent stops it at
+            # its share limits) only takes room. Its own key: a "disk:" one means the SSD is low.
+            tors = {t["hash"].lower(): t for t in qb.get("/api/v2/torrents/info")}
+            seeded = sorted((tors[h] for h in rows if h in tors and tors[h]["state"] == "stoppedUP" and tors[h]["progress"] >= 1 and spent(h)),
+                            key=lambda t: -t["size"])[:DISK_MAX_LIST]
+            if seeded:
+                why = f"{len(seeded)} torrents importados que ya terminaron de compartir, {gb(sum(t['size'] for t in seeded))}"
+                out["seeded:torrents"] = {
+                    "type": "disk_seeded", "show": "SSD de torrents", "ep": "", "why": why, "text": why,
+                    "options": [{"label": f"borrar {why}: " + "; ".join(f"{t['name'][:60]} ({gb(t['size'])})" for t in seeded),
+                                 "calls": [call("POST", "/api/v2/torrents/delete", {"hash": t["hash"].lower()}, "qbit") for t in seeded]}]}
+
+        # 3d. qBittorrent's slots. Open only with the margin on top of the minimum, so it does
+        # not flap; what is between the two stays as it is.
+        slots = (SLOTS_LOW if free < DISK_MIN_FREE_GB * 1e9 else
+                 SLOTS_OPEN if free >= (DISK_MIN_FREE_GB + DISK_MARGIN_GB) * 1e9 else None)
+        prefs = qb.get("/api/v2/app/preferences")
+        if slots and any(prefs[k] != v for k, v in slots.items()):
+            low = slots is SLOTS_LOW
+            why = f"{slots['max_active_downloads']} descargas a la vez y {slots['max_active_torrents']} torrents activos, con {gb(free)} libres en el SSD"
+            out["slots:low" if low else "slots:open"] = {
+                "type": "slots_low" if low else "slots_open", "show": "qBittorrent", "ep": "", "why": why, "text": why,
+                "options": [{"label": why, "calls": [call("POST", "/api/v2/app/setPreferences", dict(slots), "qbit")]}]}
 
         # 4. Paused in the downloader. Not while an earlier season of the show is pending,
         # and not when what it still needs, on top of what the running downloads still
@@ -1775,18 +1825,21 @@ data:
                 "text": f"{what(d)}: pausada en qBittorrent al {pct(d.get('progress'))}{blocked} («{d['name']}»)",
                 "options": [{"label": "reanudarla", "calls": [call("POST", f"/api/v1/downloads/{d['id']}/resume")]}]}
 
-        # 4b. qBittorrent runs max_active_torrents (40) at most, and one without seeds keeps its
+        # 4b. qBittorrent runs max_active_torrents at most, and one without seeds keeps its
         # place for good (2026-12-21: 34 idle ones held back 42, some with 500 seeds). Move
         # ahead the waiting ones with seeds, or never tried, one per idle place and only while
-        # they fit on the SSD. The idle ones fall back in the queue; nothing is deleted.
+        # they fit on the SSD: first the half-done ones with seeds, which already take room, then
+        # the smallest. Over BIG_GB only when nothing smaller waits. Nothing is deleted.
         tors = qb.get("/api/v2/torrents/info")
         idle = [t for t in tors if t["state"] in DEAD_STATES and time.time() - max(t["last_activity"], t["added_on"]) > QUEUE_IDLE_S]
         space = free + freed - RESUME_FLOOR_GB * 1e9 - sum(t["size"] * (1 - t["progress"]) for t in tors if t["state"] == "downloading" and t["dlspeed"] > 20000)
         waiting = [(t, downer[t["hash"].lower()]) for t in tors if t["state"] == "queuedDL" and t["hash"].lower() in downer]
         waiting = [(t, d) for t, d in waiting if d["id"] and f"wrong:{dkey(d)}" not in out
                    and (t["num_complete"] >= QUEUE_SEEDS or t["time_active"] < 600)]
+        big = lambda x: max(x[0]["size"], x[1].get("size") or 0) > BIG_GB * 1e9
+        waiting = [x for x in waiting if not big(x)] or waiting
         ahead = []
-        for t, d in sorted(waiting, key=lambda x: (x[0]["num_complete"] < QUEUE_SEEDS, left(x[1]))):
+        for t, d in sorted(waiting, key=lambda x: (x[0]["num_complete"] < QUEUE_SEEDS, not x[0]["completed"], left(x[1]))):
             if len(ahead) < len(idle) and left(d) <= space:
                 space -= left(d)
                 ahead.append(t)
@@ -1796,6 +1849,17 @@ data:
                 "text": f"{len(idle)} torrents parados ocupan los huecos activos de qBittorrent y {len(waiting)} esperan detrás",
                 "options": [{"label": f"adelantar {len(ahead)}: " + "; ".join(t["name"][:50] for t in ahead[:10]),
                              "calls": [call("POST", "/api/v2/torrents/topPrio", {"hash": t["hash"].lower()}, "qbit") for t in reversed(ahead)]}]}
+
+        # 4c. The big ones last. Not a pack a case above puts first on purpose.
+        queued = [(t, downer[t["hash"].lower()]) for t in tors if t["state"] == "queuedDL" and t["hash"].lower() in downer]
+        first = {x["body"]["hash"] for c in out.values() for o in c["options"] for x in o["calls"] if x["path"].endswith("/topPrio")}
+        near = [t for t, d in queued if big((t, d)) and t["priority"] <= BIG_NEAR and t["hash"].lower() not in first]
+        if near and any(not big(x) for x in queued):
+            why = f"{len(near)} descargas de más de {BIG_GB} GB al final de la cola"
+            out["queue:big"] = {
+                "type": "queue_big", "show": "qBittorrent", "ep": "", "why": why, "text": why,
+                "options": [{"label": f"{why}: " + "; ".join(t["name"][:50] for t in near),
+                             "calls": [call("POST", "/api/v2/torrents/bottomPrio", {"hash": t["hash"].lower()}, "qbit") for t in near]}]}
 
         # 5. Health checks that are not ok, keyed by check (not state) so a warning that
         # turns into an error is the same case.
@@ -1858,18 +1922,23 @@ data:
     def run_calls(calls, qb):
         """Run calls in order; a torrent delete re-checks its hash first. Stops at the first failure."""
         results, good = [], True
-        view = None
+        view = rows = None
         for c in calls:
             if (c["kind"] == "qbit" or c.get("expect")) and view is None:
                 view = [d for d in get("/api/v1/downloads/view")["downloads"] if not d.get("outside")]
+                rows = full_view()
             if c.get("expect"):  # e.g. a failed download, re-checked before its remove
                 m = re.search(r"/downloads/(\d+)/", c["path"])
-                d = next((d for d in view if m and d["id"] == int(m.group(1))), None)
+                d = next((d for ds in rows.values() for d in ds if m and d["id"] == int(m.group(1))), None)
                 if not d or d["phase"] != c["expect"]:
                     results.append({"call": c, "status": "saltado", "body": f"ya no está {c['expect']}"})
                     continue
-            if c["kind"] == "qbit" and c["path"] == "/api/v2/torrents/topPrio":
-                status = qb.post("/api/v2/torrents/topPrio", {"hashes": c["body"]["hash"]})
+            if c["kind"] == "qbit" and c["path"] == "/api/v2/app/setPreferences":
+                status = qb.post(c["path"], {"json": json.dumps(c["body"])})
+                results.append({"call": c, "status": status, "body": c["body"]})
+                continue
+            if c["kind"] == "qbit" and c["path"] in ("/api/v2/torrents/topPrio", "/api/v2/torrents/bottomPrio"):
+                status = qb.post(c["path"], {"hashes": c["body"]["hash"]})
                 results.append({"call": c, "status": status, "body": c["body"]["hash"]})
                 continue
             if c["kind"] == "qbit" and c["body"].get("orphan"):
@@ -1899,11 +1968,10 @@ data:
                 results.append({"call": c, "status": status, "body": t[0]["name"]})
                 continue
             if c["kind"] == "qbit":
-                owner = {d["hash"].lower(): d for d in view if d.get("hash")}
                 h = c["body"]["hash"]
                 t = qb.get("/api/v2/torrents/info?hashes=" + h)
-                d = owner.get(h)
-                if not t or t[0]["progress"] < 1 or not d or d["phase"] != "done" or not imported(d):
+                ds = rows.get(h)
+                if not t or t[0]["progress"] < 1 or not ds or not all(d["phase"] == "done" and imported(d) for d in ds):
                     results.append({"call": c, "status": "saltado", "body": "ya no está, o no está importado y completo"})
                     continue
                 status = qb.post("/api/v2/torrents/delete", {"hashes": h, "deleteFiles": "true"})
@@ -2015,6 +2083,7 @@ data:
         "nomatch": "ningún fichero encaja y sin respuesta, la rechazo y busco otra versión",
         "stalled_upgrade": "parada ({why}) buscando mejora de un 1080p: quitada, dejo de buscar mejora",
         "disk": "borrados {why}",
+        "disk_seeded": "borrados {why}",
         "wrongseries": "era de «{why}», busco otra versión",
         "wrongseries_dl": "bajaba «{why}», busco otra versión",
         "redundant": "descarga sobrante borrada ({why})",
@@ -2022,6 +2091,9 @@ data:
         "pack_extract": "importados del pack «{why}»",
         "dead_torrents": "borrados {why}",
         "queue_top": "{why}",
+        "queue_big": "{why}",
+        "slots_open": "{why}",
+        "slots_low": "{why}",
         "orphan_import": "fallida que terminó después, importada «{why}»",
         "orphan_done": "fallida que terminó después y sobraba, borrada ({why})",
         "pack_top": "pack «{why}» el primero de la cola",
