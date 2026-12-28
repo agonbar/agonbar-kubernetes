@@ -348,6 +348,7 @@ data:
         "stuck": "ask",             # swaps keep landing on another arc: stop searching those episodes
         "disk": "auto",             # torrents SSD low: delete imported torrents, biggest first, to threshold + margin
         "disk_seeded": "auto",      # SSD not low: delete imported torrents that already finished seeding
+        "disk_refused": "auto",     # SSD low or not: delete refused downloads (wrong or dangerous files, turned down)
         "disk_failed": "auto",      # still low after that: delete failed downloads (rejected, never imported)
         "disk_none": "notice",      # torrents SSD low and nothing safe to delete
         "health": "notice",         # only once unhealthy for 12 h without a break (WAIT)
@@ -371,7 +372,7 @@ data:
     }
 
     SUPERSEDE = {"paused", "movie_ok", "movie_wrong", "held_lang_ok", "held_lang_better", "held_lang_wrong", "held_nosubs", "held_subs_ok", "pack_ok", "pack_better", "wrongseries", "redundant", "stalled_partial", "disk"}
-    RECUR_OK = {"paused", "disk", "disk_seeded", "disk_failed", "dead_torrents", "queue_top", "queue_big", "slots_open", "slots_low"}  # auto again when the case comes back; other types ask the second time
+    RECUR_OK = {"paused", "disk", "disk_seeded", "disk_refused", "disk_failed", "dead_torrents", "queue_top", "queue_big", "slots_open", "slots_low"}  # auto again when the case comes back; other types ask the second time
     FAMILY = {"held_retry": "held"}  # changing within a family is not news: no new question
     SWAP_TYPES = {"wrongseries", "wrongseries_dl"}
     SWAPS_PER_SLOT_DAY = 3   # past this many automatic swaps of one slot in 24 h, ask: something keeps choosing badly
@@ -1735,6 +1736,25 @@ data:
         rows = full_view()
         # stuck: 1a may still import from it. Every download of the torrent must be imported.
         spent = lambda h: all(d["phase"] == "done" and imported(d) and d.get("title_id") not in stuck for d in rows[h])
+        # A refused download never gets imported, so its data goes at once, SSD low or not:
+        # files that were not what the name said, dangerous files, or turned down by this steward.
+        # A plain "failed" one stays: its torrent can still finish and fill its episodes (2c).
+        refused = lambda d: (d["phase"] == "import_refused" or (d["phase"] == "needs_a_decision" and d["id"] in TURNED)
+                             or (d["phase"] == "failed" and (d.get("text") or "").startswith("Dangerous files")))
+        tors = {t["hash"].lower(): t for t in qb.get("/api/v2/torrents/info")}
+        no = sorted(((tors[h], ds[0]) for h, ds in rows.items()
+                     if h in tors and all(refused(d) and d["id"] and d.get("title_id") not in stuck for d in ds)),
+                    key=lambda x: -x[0]["size"])
+        if no:
+            size = sum(t["size"] if t["progress"] >= 1 else t["completed"] for t, _ in no)
+            freed += size
+            why = f"{len(no)} descargas rechazadas, {gb(size)}"
+            out["refused:torrents"] = {
+                "type": "disk_refused", "show": "SSD de torrents", "ep": "", "why": why, "text": why,
+                "options": [{"label": f"borrar {why}: " + "; ".join(f"{t['name'][:60]} ({gb(t['size'])})" for t, _ in no),
+                             "calls": [dict(call("POST", f"/api/v1/downloads/{d['id']}/remove",
+                                                 {"delete_files": True, "turn_down": True, "search_again": False}), expect=d["phase"])
+                                       for _, d in no]}]}
         if free < DISK_MIN_FREE_GB * 1e9:
             target = (DISK_MIN_FREE_GB + DISK_MARGIN_GB) * 1e9
             tors = {t["hash"].lower(): t for t in qb.get("/api/v2/torrents/info")}
@@ -1763,7 +1783,7 @@ data:
             if free + freed < DISK_MIN_FREE_GB * 1e9:
                 gone = lambda d: d["phase"] in ("failed", "import_refused") or (d["phase"] == "needs_a_decision" and d["id"] in TURNED)
                 failed = sorted(((on_disk(tors[h]), d) for h, d in owner.items()
-                                 if all(gone(x) and x.get("title_id") not in stuck for x in rows[h]) and d["id"] and h in tors and on_disk(tors[h]) > 0),
+                                 if not all(refused(x) for x in rows[h]) and all(gone(x) and x.get("title_id") not in stuck for x in rows[h]) and d["id"] and h in tors and on_disk(tors[h]) > 0),
                                 key=lambda x: -x[0])
                 if failed:
                     size = sum(s for s, _ in failed)
