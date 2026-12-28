@@ -46,6 +46,9 @@ MONITORS=(
   "dns: lamg|1|lamg|deployments/lamg|uptime-push-dns"
 )
 
+# One more, in the same format, for a monitor whose name does not belong in a public repo.
+[ -z "${EXTRA_MONITOR:-}" ] || MONITORS+=("$EXTRA_MONITOR")
+
 log(){ echo "[$(date +%H:%M:%S)] $*"; }
 sql(){ "${KUMA[@]}" sqlite3 "$DB"; }
 q(){ printf '%s\n' "$1" | "${KUMA[@]}" sqlite3 -readonly "$DB"; }
