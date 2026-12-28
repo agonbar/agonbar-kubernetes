@@ -51,6 +51,7 @@ spec:
       containers:
         - name: holyarrs
           image: holyarrs/holyarrs:latest
+          imagePullPolicy: Always  # keel restarts on a new :latest digest; IfNotPresent kept the cached image
           env:
             - name: TZ
               value: Europe/Madrid
