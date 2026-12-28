@@ -372,6 +372,9 @@ data:
     TIMEOUT_TYPES = {"held", "held_retry", "nomatch", "wrongseries_dl", "stalled_partial"}
     ASK_TIMEOUT_S = 2 * 86400
     ASK_TIMEOUT_LOW_S = 6 * 3600
+    # Downloads the steward already turned down. "turn down" only queues a search, and the
+    # download stays needs_a_decision (its data on the SSD) until a new one replaces it.
+    TURNED = set()
 
     # The only calls apply may make: (kind, method, path pattern, body check).
     ALLOW = [
@@ -1734,7 +1737,8 @@ data:
                     "options": [{"label": f"borrar {len(cand)} torrents ya importados, {gb(freed)}: " + "; ".join(f"{t['name'][:60]} ({gb(t['size'])})" for t in cand),
                                  "calls": [call("POST", "/api/v2/torrents/delete", {"hash": t["hash"].lower()}, "qbit") for t in cand]}]}
             if free + freed < DISK_MIN_FREE_GB * 1e9:
-                failed = sorted(((on_disk(tors[h]), d) for h, d in owner.items() if d["phase"] == "failed" and d["id"] and h in tors and on_disk(tors[h]) > 0),
+                gone = lambda d: d["phase"] in ("failed", "import_refused") or (d["phase"] == "needs_a_decision" and d["id"] in TURNED)
+                failed = sorted(((on_disk(tors[h]), d) for h, d in owner.items() if gone(d) and d["id"] and h in tors and on_disk(tors[h]) > 0),
                                 key=lambda x: -x[0])
                 if failed:
                     size = sum(s for s, _ in failed)
@@ -1745,9 +1749,9 @@ data:
                     out["disk:failed"] = {
                         "type": "disk_failed",
                         "text": head + (f". Borrando lo ya importado quedarían {gb(free + freed)}" if freed else ""),
-                        "options": [{"label": f"borrar {len(failed)} descargas fallidas (releases rechazados, nunca importados) con sus datos, {gb(size)}: {names}",
+                        "options": [{"label": f"borrar {len(failed)} descargas fallidas o ya rechazadas (nunca importadas) con sus datos, {gb(size)}: {names}",
                                      "calls": [dict(call("POST", f"/api/v1/downloads/{d['id']}/remove",
-                                                         {"delete_files": True, "turn_down": True, "search_again": False}), expect="failed")
+                                                         {"delete_files": True, "turn_down": True, "search_again": False}), expect=d["phase"])
                                                for _, d in failed]}]}
                 elif not cand:
                     out["disk:none"] = {"type": "disk_none", "text": head + ". No hay torrents ya importados ni fallidos que borrar.", "options": []}
@@ -2306,6 +2310,9 @@ data:
                 tag_pass(st, dry)
         except Exception as e:  # nor does a failed tag pass
             st.setdefault("tag", {})["error"] = f"{type(e).__name__}: {str(e)[:200]}"
+        TURNED.clear()
+        TURNED.update(int(m.group(1)) for p in st["proposals"].values()
+                      if p["status"] == "applied" and (m := re.match(r"(?:nd|wrong|stalled):dl(\d+)$", p["key"])))
         cur = cases(qb, st["probes"], st["swaps"], st["ran_out"])
         disk_low = any(k.startswith("disk:") for k in cur)
         props = st["proposals"]
