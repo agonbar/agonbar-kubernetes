@@ -25,7 +25,7 @@ spec:
                   # Astrolibro, our fork of BookOrbit (gitea agonbar/astrolibro), on BookOrbit's
                   # database and volumes since 2026-12-15. The fork's scripts/astrolibro/deploy.sh
                   # rewrites this line after each upstream release; do not edit it by hand.
-                  image: gitea.adriangonzalezbarbosa.eu/mirrors/astrolibro:v3.13.0-astrolibro.2@sha256:db89ef357f1dbaf557183cfbfd760bf7dacc015438e09f78e50ad00da326f070
+                  image: gitea.adriangonzalezbarbosa.eu/mirrors/astrolibro:v3.14.0-astrolibro.1@sha256:f90d01a2956b56ff4398affb0a5154e36d78e3f7aaeaee0ffffca3df64a3541a
                   imagePullPolicy: IfNotPresent
                   env:
                       # Links and Kobo sync use this; the old bookorbit host still serves the app.
