@@ -409,6 +409,33 @@ Replace `<PVC_NAME>` and `<NAMESPACE>` with the actual values.
 
 ---
 
+## Scenario D: Restore the shop (`desguace-staging`)
+
+Rehearsed on 2026-12-28 in a scratch namespace: same product, customer and image counts as the live shop, and the same home page. Files take about 7 min (11 GB, 229k files) and the database about 24 min.
+
+Its volumes are `local-path` on ovh02, so the Jobs above do not fit: `restore/restore-rsyncd.sh` runs an rsync daemon next to nas02 instead of reading NFS across the tailnet. The rehearsal ran on kubernetes-00; ovh02 may be slower.
+
+1. Scale `prestashop` to 0 (in git, ArgoCD reverts `kubectl scale`). The script refuses a volume in use.
+2. Files:
+   ```bash
+   ALLOW_LIVE_WRITE=1 system/snapshots/restore/restore-rsyncd.sh desguace-staging ps-data
+   ```
+   Add `<dest-ns> <dest-pvc>` to rehearse into another volume.
+3. Database: use the newest `desguace-staging/db-dump/desguace-*.sql.gz`, not `db-data/` (an old raw copy). From a `mariadb:11.4` pod that mounts the NFS backup path, with the root password of the `db` Secret:
+   ```bash
+   { zcat "$f"; echo "FLUSH PRIVILEGES;"; } | mariadb -h db -uroot -p"$P"
+   ```
+4. On a new, empty `db-data` the dump replaces the `healthcheck` user, the `db` pod goes NotReady and the shop gets "Connection refused". Give that user a new password, inside the `db` pod:
+   ```bash
+   n=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+   sed -i "s/^password=.*/password=$n/" /var/lib/mysql/.my-healthcheck.cnf
+   for h in localhost 127.0.0.1 ::1; do echo "ALTER USER IF EXISTS healthcheck@'$h' IDENTIFIED BY '$n';"; done \
+     | mariadb -uroot -p"$MARIADB_ROOT_PASSWORD"
+   ```
+5. Scale `prestashop` back to 1. The dump leaves out the rows of `ps_layered_filter_block`, the filter cache; the module rebuilds it.
+
+---
+
 ## NFS paths still on NFS (not affected by SSD failure)
 
 These volumes are NFS-mounted directly and do NOT live on the SSD:
