@@ -341,7 +341,7 @@ data:
         "broken": "notice",         # the script failed on this case; the rest went on
         "stuck": "ask",             # swaps keep landing on another arc: stop searching those episodes
         "disk": "auto",             # torrents SSD low: delete imported torrents, biggest first, to threshold + margin
-        "disk_failed": "ask",       # still low after that: delete failed downloads (rejected, never imported)
+        "disk_failed": "auto",      # still low after that: delete failed downloads (rejected, never imported)
         "disk_none": "notice",      # torrents SSD low and nothing safe to delete
         "health": "notice",         # only once unhealthy for 12 h without a break (WAIT)
         "subs": "notice",
@@ -361,10 +361,17 @@ data:
     }
 
     SUPERSEDE = {"paused", "movie_ok", "movie_wrong", "held_lang_ok", "held_lang_better", "held_lang_wrong", "held_nosubs", "held_subs_ok", "pack_ok", "pack_better", "wrongseries", "redundant", "stalled_partial", "disk"}
-    RECUR_OK = {"paused", "disk", "dead_torrents", "queue_top"}  # auto again when the case comes back; other types ask the second time
+    RECUR_OK = {"paused", "disk", "disk_failed", "dead_torrents", "queue_top"}  # auto again when the case comes back; other types ask the second time
     FAMILY = {"held_retry": "held"}  # changing within a family is not news: no new question
     SWAP_TYPES = {"wrongseries", "wrongseries_dl"}
     SWAPS_PER_SLOT_DAY = 3   # past this many automatic swaps of one slot in 24 h, ask: something keeps choosing badly
+    # A question whose only answer is "turn this release down and search again" does not wait
+    # forever: a held download keeps its data on the torrents SSD (2026-12-28: 21 unanswered
+    # questions held ~100 GB, the SSD filled and every download stopped). Unanswered for
+    # ASK_TIMEOUT_S, or ASK_TIMEOUT_LOW_S while the SSD is low, the steward answers it.
+    TIMEOUT_TYPES = {"held", "held_retry", "nomatch", "wrongseries_dl", "stalled_partial"}
+    ASK_TIMEOUT_S = 2 * 86400
+    ASK_TIMEOUT_LOW_S = 6 * 3600
 
     # The only calls apply may make: (kind, method, path pattern, body check).
     ALLOW = [
@@ -1696,8 +1703,8 @@ data:
         # slot holding a library file) that are complete in qBittorrent, biggest first, until
         # free reaches the threshold plus a margin. Imports are copies (the SSD and the
         # library are different disks), so a delete frees the SSD and loses nothing. If
-        # that is not enough, failed downloads (rejected releases, never imported) are a
-        # question: their data may still be wanted by hand.
+        # that is not enough, failed downloads (rejected releases, never imported) go too:
+        # a full SSD stops every download, which costs more than a rejected release's data.
         free = qb.get("/api/v2/sync/maindata")["server_state"]["free_space_on_disk"]
         freed = 0
         if free < DISK_MIN_FREE_GB * 1e9:
@@ -1999,6 +2006,9 @@ data:
         "movie_wrong": "el fichero no era la película, busco otra versión",
         "pack_better": "pack importado, sustituye ficheros con menos puntos",
         "stalled_partial": "parada un día sin avanzar, busco otra versión",
+        "held": "retenida y sin respuesta, la rechazo y busco otra versión",
+        "held_retry": "retenida y sin respuesta, la rechazo y busco otra versión",
+        "nomatch": "ningún fichero encaja y sin respuesta, la rechazo y busco otra versión",
         "stalled_upgrade": "parada ({why}) buscando mejora de un 1080p: quitada, dejo de buscar mejora",
         "disk": "borrados {why}",
         "wrongseries": "era de «{why}», busco otra versión",
@@ -2297,6 +2307,7 @@ data:
         except Exception as e:  # nor does a failed tag pass
             st.setdefault("tag", {})["error"] = f"{type(e).__name__}: {str(e)[:200]}"
         cur = cases(qb, st["probes"], st["swaps"], st["ran_out"])
+        disk_low = any(k.startswith("disk:") for k in cur)
         props = st["proposals"]
         for p in props.values():
             gone = p["key"] not in cur
@@ -2344,6 +2355,11 @@ data:
                     # day on one episode means HolyArrs keeps finding wrong ones: ask.
                     pol = "ask"
                     c = {**c, "text": c["text"] + f" Ya van {SWAPS_PER_SLOT_DAY} cambios hoy en estos episodios y sigue eligiendo otra temporada: decide tú."}
+            if pol == "ask" and c["type"] in TIMEOUT_TYPES and len(c["options"]) == 1 and pend:
+                if now - min(p["created"] for p in pend) >= (ASK_TIMEOUT_LOW_S if disk_low else ASK_TIMEOUT_S):
+                    for p in pend:
+                        p["status"], p["closed"] = "superseded", now
+                    pol = "auto"
             if pol == "auto" and c["options"] and all(allowed(x) for x in c["options"][0]["calls"]):
                 pid = new_id(st, key)
                 if dry:
