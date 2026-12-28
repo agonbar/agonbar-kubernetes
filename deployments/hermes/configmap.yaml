@@ -348,7 +348,7 @@ data:
         "stuck": "ask",             # swaps keep landing on another arc: stop searching those episodes
         "disk": "auto",             # torrents SSD low: delete imported torrents, biggest first, to threshold + margin
         "disk_seeded": "auto",      # SSD not low: delete imported torrents that already finished seeding
-        "disk_refused": "auto",     # SSD low or not: delete refused downloads (wrong or dangerous files, turned down)
+        "disk_refused": "auto",     # SSD low or not: delete refused downloads (wrong or dangerous files, turned down) and failed ones whose episodes all hold a file
         "disk_failed": "auto",      # still low after that: delete failed downloads (rejected, never imported)
         "disk_none": "notice",      # torrents SSD low and nothing safe to delete
         "health": "notice",         # only once unhealthy for 12 h without a break (WAIT)
@@ -1738,9 +1738,10 @@ data:
         spent = lambda h: all(d["phase"] == "done" and imported(d) and d.get("title_id") not in stuck for d in rows[h])
         # A refused download never gets imported, so its data goes at once, SSD low or not:
         # files that were not what the name said, dangerous files, or turned down by this steward.
-        # A plain "failed" one stays: its torrent can still finish and fill its episodes (2c).
+        # A failed one goes too once every episode of it holds a file from another copy; any
+        # other failed one stays: its torrent can still finish and fill its episodes (2c).
         refused = lambda d: (d["phase"] == "import_refused" or (d["phase"] == "needs_a_decision" and d["id"] in TURNED)
-                             or (d["phase"] == "failed" and (d.get("text") or "").startswith("Dangerous files")))
+                             or (d["phase"] == "failed" and ((d.get("text") or "").startswith("Dangerous files") or imported(d))))
         tors = {t["hash"].lower(): t for t in qb.get("/api/v2/torrents/info")}
         no = sorted(((tors[h], ds[0]) for h, ds in rows.items()
                      if h in tors and all(refused(d) and d["id"] and d.get("title_id") not in stuck for d in ds)),
@@ -1748,7 +1749,7 @@ data:
         if no:
             size = sum(t["size"] if t["progress"] >= 1 else t["completed"] for t, _ in no)
             freed += size
-            why = f"{len(no)} descargas rechazadas, {gb(size)}"
+            why = f"{len(no)} descargas rechazadas o que ya sobran, {gb(size)}"
             out["refused:torrents"] = {
                 "type": "disk_refused", "show": "SSD de torrents", "ep": "", "why": why, "text": why,
                 "options": [{"label": f"borrar {why}: " + "; ".join(f"{t['name'][:60]} ({gb(t['size'])})" for t, _ in no),
