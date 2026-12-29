@@ -371,8 +371,9 @@ data:
         "orphan_done": "auto",      # same, and every slot of it already holds a file: delete the torrent
     }
 
-    SUPERSEDE = {"paused", "movie_ok", "movie_wrong", "held_lang_ok", "held_lang_better", "held_lang_wrong", "held_nosubs", "held_subs_ok", "pack_ok", "pack_better", "wrongseries", "redundant", "stalled_partial", "disk"}
-    RECUR_OK = {"paused", "disk", "disk_seeded", "disk_refused", "disk_failed", "dead_torrents", "queue_top", "queue_big", "slots_open", "slots_low"}  # auto again when the case comes back; other types ask the second time
+    SUPERSEDE = {"paused", "movie_ok", "movie_wrong", "held_lang_ok", "held_lang_better", "held_lang_wrong", "held_nosubs", "held_subs_ok", "pack_ok", "pack_better", "wrongseries", "redundant", "stalled_partial", "disk", "ran_out_pack", "season_pack", "series_pack"}
+    RECUR_OK = {"paused", "disk", "disk_seeded", "disk_refused", "disk_failed", "dead_torrents", "queue_top", "queue_big", "slots_open", "slots_low",
+                "ran_out_pack", "season_pack", "series_pack"}  # auto again when the case comes back; other types ask the second time
     FAMILY = {"held_retry": "held"}  # changing within a family is not news: no new question
     SWAP_TYPES = {"wrongseries", "wrongseries_dl"}
     SWAPS_PER_SLOT_DAY = 3   # past this many automatic swaps of one slot in 24 h, ask: something keeps choosing badly
@@ -386,6 +387,10 @@ data:
     # Downloads the steward already turned down. "turn down" only queues a search, and the
     # download stays needs_a_decision (its data on the SSD) until a new one replaces it.
     TURNED = set()
+    # Packs already chosen, title id -> normalized release names. A pack gets one try: if it
+    # failed or was refused, the next best one is next, and with none left the episodes go on
+    # to the daily search and the stop. Nobody is asked about the same pack again.
+    TRIED = {}
 
     # The only calls apply may make: (kind, method, path pattern, body check).
     ALLOW = [
@@ -698,6 +703,8 @@ data:
     # and old ones have no seeds. Same in HolyArrs 1.3.32 and 1.4.5.
     PACK_MIN_SEEDS = 1         # packs are the last resort and the most seeded wins: one seeder beats nothing
     PACK_EP_GB = (0.1, 3.05)   # a pack's size per episode of the season: min, max
+    # Groups that publish without subtitles: the import would refuse the pack once downloaded.
+    RAW = re.compile(r"\b(?:\w*raws?|moozzi2)\b(?!.*\bsubs?\b)")
     PACK_CACHE_S = 6 * 3600    # a title's releases are read again after this long
     SERIES_PACK_MIN_EPS = 12   # empty episodes in the ran-out seasons of a show of several seasons before a whole-series pack
 
@@ -728,7 +735,7 @@ data:
                         or not PACK_EP_GB[0] * n_eps <= (x.get("size") or 0) / 1e9 <= PACK_EP_GB[1] * n_eps
                         or re.search(r"\b(ova|oad|movie|gekijouban|s0*[2-9]|season [2-9])\b", full) and not re.search(r"\btv\b", full)
                         or re.search(r"\bdub(bed)?\b", full) and "dual" not in full
-                        or x["name"] in skip):
+                        or RAW.search(full) or full in skip):
                     continue
                 if best is None or x["seeders"] > best["seeders"]:
                     best = {k: x[k] for k in ("id", "name", "size", "seeders")}
@@ -757,7 +764,7 @@ data:
                     or ((x.get("read") or {}).get("resolution") or 0) < 720
                     or not PACK_EP_GB[0] * int(m.group(1)) <= (x.get("size") or 0) / 1e9 <= PACK_EP_GB[1] * int(m.group(1))
                     or re.search(r"\bdub(bed)?\b", full) and "dual" not in full
-                    or x["name"] in skip):
+                    or RAW.search(full) or full in skip):
                 continue
             if best is None or x["seeders"] > best["seeders"]:
                 best = {k: x[k] for k in ("id", "name", "size", "seeders")}
@@ -802,12 +809,12 @@ data:
                             or x.get("protocol") != "torrent" or (x.get("seeders") or 0) < PACK_MIN_SEEDS
                             or ((x.get("read") or {}).get("resolution") or 0) < 720
                             or not PACK_EP_GB[0] * sum(numbers[s] for s in held) <= (x.get("size") or 0) / 1e9 <= PACK_EP_GB[1] * sum(numbers[s] for s in held)
-                            or re.search(r"\bdub(bed)?\b", full) and "dual" not in full):
+                            or re.search(r"\bdub(bed)?\b", full) and "dual" not in full or RAW.search(full)):
                         continue
                     if x["name"] not in found or x["seeders"] > found[x["name"]]["seeders"]:
                         found[x["name"]] = {**{k: x[k] for k in ("id", "name", "size", "seeders")}, "seasons": sorted(held)}
             c = cache[f"xpack:t{t['id']}"] = {"at": time.time(), "rels": list(found.values())}
-        fit = [x for x in c["rels"] if x["name"] not in skip and set(targets) <= set(x["seasons"]) and x["size"] <= room]
+        fit = [x for x in c["rels"] if norm(x["name"]) not in skip and set(targets) <= set(x["seasons"]) and x["size"] <= room]
         return max(fit, key=lambda x: x["seeders"], default=None)
 
 
@@ -1194,6 +1201,20 @@ data:
         mine = [d for d in view if not d.get("outside")]
         vby = {d["id"]: d for d in mine}
         nd = get("/api/v1/needs-decision")["items"]
+        by_tid = {}  # the full view: the plain one calls failed and refused downloads done
+        rows = full_view()
+        for ds in rows.values():
+            for d in ds:
+                by_tid.setdefault(d.get("title_id"), []).append(d)
+        BAD = ("failed", "import_refused")
+
+        def tried(tid):
+            """Normalized names of the packs not to choose again: chosen before, failed or refused."""
+            return TRIED.get(tid, set()) | {norm(d["name"]) for d in by_tid.get(tid, []) if d["phase"] in BAD}
+
+        def chosen(tid):
+            """Phases of the packs this steward chose for the show that did not fail."""
+            return {d["phase"] for d in by_tid.get(tid, []) if d["phase"] not in BAD and norm(d["name"]) in TRIED.get(tid, set())}
 
         # Seasons still pending per show: needs a decision, or a download not done yet.
         pending = {}
@@ -1287,8 +1308,7 @@ data:
                 handled.update(it["slot_id"] for it in items)
             if found or not ran_out:
                 continue
-            skip = [d["name"] for d in dls if d["phase"] == "failed"]
-            rel = series_pack(get(f"/api/v1/titles/{tid}"), ss[0]["episodes"], skip, probes)
+            rel = series_pack(get(f"/api/v1/titles/{tid}"), ss[0]["episodes"], tried(tid), probes)
             missing = eps([label.get(it["slot_id"]) or it["episode"]["label"] for it in ran_out] if not empty else list(label.values()))
             if rel:
                 out[f"ranout:t{tid}"] = {
@@ -1315,8 +1335,10 @@ data:
         for (tid, season), items in by_season.items():
             if len(items) < 2 or len([s for s in seasons_of(tid) if s["number"]]) < 2:
                 continue
-            skip = [d["name"] for d in mine if d.get("title_id") == tid and d["phase"] == "failed"]
-            rel = _try(season_pack, tid, season, items[0]["slot_id"], skip, probes)
+            if chosen(tid) - {"done", "needs_a_decision"}:  # a pack chosen before is still on its way
+                handled.update(it["slot_id"] for it in items)
+                continue
+            rel = _try(season_pack, tid, season, items[0]["slot_id"], tried(tid), probes)
             if not isinstance(rel, dict):
                 continue
             handled.update(it["slot_id"] for it in items)
@@ -1392,7 +1414,10 @@ data:
                 break
             targets = {it["episode"]["season"] for it in items}
             want = sorted(k for k in empty if k[0] in targets)
-            if packs or len(want) < SERIES_PACK_MIN_EPS:
+            if chosen(tid) - {"done", "needs_a_decision"}:
+                handled.update(it["slot_id"] for it in items)
+                continue
+            if packs or chosen(tid) or len(want) < SERIES_PACK_MIN_EPS:
                 continue
             if disks is None:
                 disks = get("/api/v1/health/disks")["disks"]
@@ -1402,8 +1427,7 @@ data:
             if not lib:
                 continue
             room = min(ssd, lib["free_bytes"] - (DISK_MIN_FREE_GB + DISK_MARGIN_GB) * 1e9)
-            skip = [d["name"] for d in mine if d.get("title_id") == tid and d["phase"] == "failed"]
-            rel = _try(series_pack_multi, t, targets, skip, room, probes)
+            rel = _try(series_pack_multi, t, targets, tried(tid), room, probes)
             if not isinstance(rel, dict):
                 continue
             handled.update(it["slot_id"] for it in items)
@@ -1733,7 +1757,6 @@ data:
         # a full SSD stops every download, which costs more than a rejected release's data.
         free = qb.get("/api/v2/sync/maindata")["server_state"]["free_space_on_disk"]
         freed = 0
-        rows = full_view()
         # stuck: 1a may still import from it. Every download of the torrent must be imported.
         spent = lambda h: all(d["phase"] == "done" and imported(d) and d.get("title_id") not in stuck for d in rows[h])
         # A refused download never gets imported, so its data goes at once, SSD low or not:
@@ -2406,6 +2429,10 @@ data:
         TURNED.clear()
         TURNED.update(int(m.group(1)) for p in st["proposals"].values()
                       if p["status"] == "applied" and (m := re.match(r"(?:nd|wrong|stalled):dl(\d+)$", p["key"])))
+        TRIED.clear()
+        for p in st["proposals"].values():
+            if p["status"] == "applied" and p.get("type") in ("ran_out_pack", "season_pack", "series_pack") and (m := re.search(r"«(.+)»", p["text"])):
+                TRIED.setdefault(p["title_id"], set()).add(norm(m.group(1)))
         cur = cases(qb, st["probes"], st["swaps"], st["ran_out"])
         disk_low = any(k.startswith("disk:") for k in cur)
         props = st["proposals"]
