@@ -6,8 +6,8 @@
 #
 # It only changes records it owns, marked by an extdns-a-<name> TXT next to them.
 #
-# replicas is 0 until its own OVH token exists: cert-manager's cannot list
-# zones, which external-dns needs. scripts/external-dns-token.sh creates it.
+# It has its own OVH token, because cert-manager's cannot list zones.
+# scripts/external-dns-token.sh creates it.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -42,7 +42,7 @@ metadata:
   name: external-dns
   namespace: external-dns
 spec:
-  replicas: 0
+  replicas: 1
   strategy:
     type: Recreate
   selector:
@@ -65,6 +65,7 @@ spec:
         - name: external-dns
           image: registry.k8s.io/external-dns/external-dns:v0.24.0
           args:
+            - --dry-run
             - --provider=ovh
             - --source=ingress
             - --annotation-filter=traefik.ingress.kubernetes.io/router.entrypoints=vpn
