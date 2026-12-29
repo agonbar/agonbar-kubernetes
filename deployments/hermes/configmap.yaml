@@ -297,7 +297,7 @@ data:
     DAY = 86400
     # Quiet time per case type before the scan acts or tells: since the last progress
     # for a stall, since first seen for the rest. A case that goes away restarts it.
-    WAIT = {"stalled_partial": DAY, "held_retry": DAY, "health": 12 * 3600}
+    WAIT = {"stalled_partial": DAY, "unchecked": DAY, "health": 12 * 3600}
     RAN_OUT_DAYS = 7          # a ran-out episode or movie is searched again once a day; after this long it stops looking
     RAN_OUT_KEEP_S = 3 * DAY  # a slot out of ran_out this long (found a release) starts its clock again
     DIGEST_HOUR = 9           # the daily summary, Europe/Madrid
@@ -328,14 +328,15 @@ data:
         "stalled_partial": "auto",  # stalled above 0 % and no progress for a day (WAIT): swap the release
         "stalled_upgrade": "auto",  # stalled, and every slot it fills already holds a 1080p+ file: remove it, stop searching them
         "no_id": "skip",            # stalled or paused, but HolyArrs has no download id to call
-        "held": "ask",              # held by the import-check plugin
-        "held_retry": "ask",        # held for untagged audio and whisper away: retried quietly for a day (WAIT)
+        "held_ok": "auto",          # held for another reason, and this steward's own checks (audio, length, subtitles) pass: import
+        "held_bad": "auto",         # same, and they do not: swap
+        "unchecked": "auto",        # a check could not run (HolyArrs, whisper or the media pod away): retried quietly for a day (WAIT), then swap
         "held_lang_ok": "auto",     # held, but whisper hears the show's original language: import
         "held_lang_better": "auto", # same, the slot holds a file and the release scores more points: import replacing it
         "held_lang_wrong": "auto",  # held, and whisper surely hears another language: no original audio, swap
         "held_nosubs": "auto",      # held, and no Spanish dub nor text (or Spanish image) subtitles: no use to us, swap
         "held_subs_ok": "auto",     # held for image-only subtitles, and they are Spanish: import
-        "nomatch": "ask",           # no file matched an episode
+        "nomatch": "auto",          # no file matched an episode, and its files do not map or fail the checks: swap
         "movie_ok": "auto",         # a movie no file matched, but name, year, length and original audio fit: import
         "movie_wrong": "auto",      # same, and the length or the audio says it is not the movie: swap
         "pack_ok": "auto",          # no match, but every file maps 1:1 to an empty slot, lengths fit: import
@@ -355,7 +356,6 @@ data:
         "subs": "notice",
         "ran_out_pack": "auto",     # one-season show with no release left: choose the refused whole-series pack (series_pack)
         "pack_extract": "auto",     # a download of such a show holds empty episodes: import them by number, lengths fit
-        "pack_extract_check": "ask",  # same, but a length or score check failed
         "season_pack": "auto",      # 2+ episodes of one season ran out, show of several seasons: choose the refused season pack (season_pack)
         "ran_out_retry": "auto",    # ran out and no pack: search again, once a day
         "ran_out_stop": "auto",     # still ran out after RAN_OUT_DAYS: stop looking (that episode, or the movie's Version)
@@ -367,21 +367,21 @@ data:
         "slots_low": "auto",        # the SSD is low: SLOTS_LOW
         "dead_torrents": "auto",    # torrents at 0 % for a day with no live download: delete (frees qBittorrent active slots)
         "orphan_import": "auto",    # a failed download's torrent finished later: import its files 1:1 into the empty slots, then delete it
-        "orphan_check": "ask",      # same, but mapping, length, score or audio language check failed
+        "orphan_check": "auto",     # same, but mapping, length, score or audio language check failed: delete the torrent
         "orphan_done": "auto",      # same, and every slot of it already holds a file: delete the torrent
     }
 
-    SUPERSEDE = {"paused", "movie_ok", "movie_wrong", "held_lang_ok", "held_lang_better", "held_lang_wrong", "held_nosubs", "held_subs_ok", "pack_ok", "pack_better", "wrongseries", "redundant", "stalled_partial", "disk", "ran_out_pack", "season_pack", "series_pack"}
+    SUPERSEDE = {"paused", "movie_ok", "movie_wrong", "held_lang_ok", "held_lang_better", "held_lang_wrong", "held_nosubs", "held_subs_ok", "pack_ok", "pack_better", "wrongseries", "redundant", "stalled_partial", "disk", "ran_out_pack", "season_pack", "series_pack",
+                 "held_ok", "held_bad", "unchecked", "nomatch", "orphan_check"}
     RECUR_OK = {"paused", "disk", "disk_seeded", "disk_refused", "disk_failed", "dead_torrents", "queue_top", "queue_big", "slots_open", "slots_low",
                 "ran_out_pack", "season_pack", "series_pack"}  # auto again when the case comes back; other types ask the second time
-    FAMILY = {"held_retry": "held"}  # changing within a family is not news: no new question
+    FAMILY = {}  # type -> family: changing within a family is not news, no new question
     SWAP_TYPES = {"wrongseries", "wrongseries_dl"}
     SWAPS_PER_SLOT_DAY = 3   # past this many automatic swaps of one slot in 24 h, ask: something keeps choosing badly
-    # A question whose only answer is "turn this release down and search again" does not wait
-    # forever: a held download keeps its data on the torrents SSD (2026-12-28: 21 unanswered
+    # A question about an automatic type (its fix ran and the case came back, or too many
+    # swaps in a day) does not wait forever: a held download keeps its data on the torrents SSD (2026-12-28: 21 unanswered
     # questions held ~100 GB, the SSD filled and every download stopped). Unanswered for
     # ASK_TIMEOUT_S, or ASK_TIMEOUT_LOW_S while the SSD is low, the steward answers it.
-    TIMEOUT_TYPES = {"held", "held_retry", "nomatch", "wrongseries_dl", "stalled_partial"}
     ASK_TIMEOUT_S = 2 * 86400
     ASK_TIMEOUT_LOW_S = 6 * 3600
     # Downloads the steward already turned down. "turn down" only queues a search, and the
@@ -1032,6 +1032,50 @@ data:
         return bad, better
 
 
+    def passing(item, mapping, bad):
+        """The files of a mapping no problem names: a pack with one bad episode still fills the
+        others. None of them when a problem is about the whole pack."""
+        label = {s["slot_id"]: s["label"] for s in (item.get("pack") or [item["episode"]])}
+        named = {b.split(" ", 1)[0] for b in bad}
+        return [m for m in mapping if label.get(m["slot_id"]) not in named] if named <= set(label.values()) else []
+
+
+    UNSURE = re.compile(r"no pude|no sé|Whisper no oye|no encontrado")
+
+
+    def own_check(it, mapping, size, latin, cache):
+        """This steward's own verdict on a held download, by the import-check's rules: ("ok",
+        why), ("bad", why), or (None, why) when a check could not run. Each file must last
+        about its episode, score more than a file it replaces, and carry the original audio
+        and subtitles we can use. latin: its only Spanish audio is Latin American, which
+        does not make up for missing subtitles."""
+        try:
+            if it.get("episode"):
+                other = wrong_season(it["release_name"], it["title"], seasons_of(it["title_id"]),
+                                     {int(re.match(r"S(\d+)", s["label"]).group(1)) for s in (it.get("pack") or [it["episode"]])})
+                if other:
+                    return "bad", f"es de «{other}», otra temporada"
+                bad, _ = pack_problems(it, mapping, size)
+                if not mapping:
+                    return "bad", "sus episodios ya tienen fichero"
+            else:
+                verdict, why = movie_file(it, (mapping[0]["path"], mapping[0]["path"].rsplit("/", 1)[-1], 0), cache)
+                bad = [] if verdict == "ok" else [why]
+                if not bad and it.get("has_copy"):
+                    verdict, why = held_has_file(it, size)
+                    mapping[0]["replace"] = True
+                    bad = [] if verdict == "better" else [why]
+            paths = [m["path"] for m in mapping]
+            bad += orphan_language(it["title_id"], paths, cache)
+            if latin and any(subs_problem({**pr, "audio": []}, "latin") for pr in probe(paths).values()):
+                bad.append("doblaje latino y sin subtítulos")
+        except Exception as e:
+            return None, f"no pude comprobarlo: {str(e)[:80]}"
+        if not bad:
+            return "ok", "audio original, duración y subtítulos cuadran"
+        return (None if all(UNSURE.search(b) for b in bad) else "bad"), "; ".join(bad[:3])
+
+
     def held_has_file(item, size):
         """("better", why) when a held single file's release scores strictly higher than the
         file its slot already holds (ladder step, then points, as pack_problems ranks them),
@@ -1207,6 +1251,17 @@ data:
             for d in ds:
                 by_tid.setdefault(d.get("title_id"), []).append(d)
         BAD = ("failed", "import_refused")
+        # HolyArrs lists only its newest 500 downloads (2026-12-29: 35 of the 40 waiting for a
+        # decision were older, so their files looked missing). The rest come from qBittorrent.
+        full_tors = {t["hash"].lower(): t for t in qb.get("/api/v2/torrents/info") if t["progress"] >= 1}
+        for h, ds in rows.items():
+            old = [d for d in ds if d["id"] and d["id"] not in raw and d["phase"] in ("needs_a_decision", "failed")]
+            if old and h in full_tors:
+                files = [{"name": f["name"], "size": f["size"]} for f in qb.get(f"/api/v2/torrents/files?hash={h}")]
+                for d in old:
+                    raw[d["id"]] = {"ID": d["id"], "SlotIDs": [e["slot_id"] for e in d.get("episodes") or []], "ExternalID": h,
+                                    "SavePath": full_tors[h]["save_path"], "FilesSeen": files, "ProgressAt": d.get("finished_at"),
+                                    "State": "failed" if d["phase"] == "failed" else "finished"}
 
         def tried(tid):
             """Normalized names of the packs not to choose again: chosen before, failed or refused."""
@@ -1273,7 +1328,7 @@ data:
                         empty[e["episode"]] = sl["id"]
             label = {sid: f"S{season:02d}E{n:02d}" for n, sid in empty.items()}
             show = show_of(items[0])
-            found = False
+            found, refused_packs = False, set()
             for d in sorted((d for d in dls if d["phase"] in ("done", "needs_a_decision", "import_refused") and d["id"] in raw), key=lambda d: -(d.get("size") or 0)):
                 by_ep = {}
                 for path, base, _ in videos(raw[d["id"]]):
@@ -1289,16 +1344,20 @@ data:
                         "pack": [{"label": label[m["slot_id"]], "slot_id": m["slot_id"]} for m in mapping]}
                 try:
                     bad, _ = pack_problems(item, mapping, d.get("size"))
-                except Exception as e:
-                    bad = [f"no pude comprobarlo: {str(e)[:80]}"]
+                except Exception:  # retried on the next scan
+                    handled.update(it["slot_id"] for it in items)
+                    found = True
+                    break
+                mapping = passing(item, mapping, bad)
                 if not mapping:
+                    refused_packs.add(norm(d["name"]))
                     continue
                 got = eps([label[m["slot_id"]] for m in mapping])
                 out[f"packx:dl{d['id']}"] = {
-                    "type": "pack_extract_check" if bad else "pack_extract", "show": show, "ep": got, "why": d["name"][:70],
+                    "type": "pack_extract", "show": show, "ep": got, "why": d["name"][:70],
                     "title_id": tid, "slots": sorted(m["slot_id"] for m in mapping),
                     "text": f"{show}: faltan {len(empty)} episodios y «{d['name']}» trae {len(mapping)} ({got})."
-                            + (" No lo importo solo: " + "; ".join(bad[:3]) + "." if bad else ""),
+                            + (" Los demás no: " + "; ".join(bad[:3]) + "." if bad else ""),
                     "options": [{"label": f"importar {len(mapping)} ficheros de la descarga por número de episodio",
                                  "calls": [call("POST", "/api/v1/manual-import", {"items": mapping})]}]}
                 found = True
@@ -1308,7 +1367,7 @@ data:
                 handled.update(it["slot_id"] for it in items)
             if found or not ran_out:
                 continue
-            rel = series_pack(get(f"/api/v1/titles/{tid}"), ss[0]["episodes"], tried(tid), probes)
+            rel = series_pack(get(f"/api/v1/titles/{tid}"), ss[0]["episodes"], tried(tid) | refused_packs, probes)
             missing = eps([label.get(it["slot_id"]) or it["episode"]["label"] for it in ran_out] if not empty else list(label.values()))
             if rel:
                 out[f"ranout:t{tid}"] = {
@@ -1386,6 +1445,7 @@ data:
                             empty[(s, e["episode"])] = sl["id"]
             label = {sid: f"S{k[0]:02d}E{k[1]:02d}" for k, sid in empty.items()}
             t = get(f"/api/v1/titles/{tid}")
+            found, refused_packs = False, set()
             for d in packs:
                 if d["id"] not in raw:
                     continue
@@ -1397,21 +1457,27 @@ data:
                         "pack": [{"label": label[m["slot_id"]], "slot_id": m["slot_id"]} for m in mapping]}
                 try:
                     bad, _ = pack_problems(item, mapping, d.get("size"))
-                except Exception as e:
-                    bad = [f"no pude comprobarlo: {str(e)[:80]}"]
+                except Exception:  # retried on the next scan
+                    handled.update(it["slot_id"] for it in items)
+                    found = True
+                    break
+                mapping = passing(item, mapping, bad)
                 if not mapping:
+                    refused_packs.add(norm(d["name"]))
                     continue
                 got = eps([label[m["slot_id"]] for m in mapping])
                 handled.update(it["slot_id"] for it in items)
                 handled.update(x["slot_id"] for x in nd if x.get("download_id") == d["id"])
                 out[f"packx:dl{d['id']}"] = {
-                    "type": "pack_extract_check" if bad else "pack_extract", "show": show, "ep": got, "why": d["name"][:70],
+                    "type": "pack_extract", "show": show, "ep": got, "why": d["name"][:70],
                     "title_id": tid, "slots": sorted(m["slot_id"] for m in mapping),
                     "text": f"{show}: faltan {len(empty)} episodios y «{d['name']}» trae {len(mapping)} ({got})."
-                            + (" No lo importo solo: " + "; ".join(bad[:3]) + "." if bad else ""),
+                            + (" Los demás no: " + "; ".join(bad[:3]) + "." if bad else ""),
                     "options": [{"label": f"importar {len(mapping)} ficheros de la descarga por temporada y episodio",
                                  "calls": [call("POST", "/api/v1/manual-import", {"items": mapping})]}]}
                 break
+            if found:
+                continue
             targets = {it["episode"]["season"] for it in items}
             want = sorted(k for k in empty if k[0] in targets)
             if chosen(tid) - {"done", "needs_a_decision"}:
@@ -1475,6 +1541,8 @@ data:
                 return
             did = it.get("download_id")
             key = f"nd:dl{did}" if did else f"nd:slot{it['slot_id']}"
+            if did in TURNED:
+                return  # already turned down: the search is on and refused:torrents deletes it
             if key in seen:
                 return
             seen.add(key)
@@ -1549,7 +1617,7 @@ data:
                                 kind, opts = "held_lang_wrong", [swap]
                                 note += f" Sin audio original ({orig.group(1)})."
                     except Exception as e:  # pod or whisper away: retried quietly (WAIT), then a person decides
-                        kind, note = "held_retry", f" (no pude comprobar el audio: {str(e)[:80]})"
+                        kind, opts, note = "unchecked", [swap], f" (no pude comprobar el audio: {str(e)[:80]})"
                 elif imp and orig and "subtítulos de imagen" in why:
                     # Only image subtitles and no Castilian dub. Spanish ones are watchable as
                     # they are: import (subs_problem). Any other language is no use to the
@@ -1574,7 +1642,18 @@ data:
                                 else:
                                     kind, note = "held_subs_ok", " Sus subtítulos de imagen están en español."
                     except Exception as e:
-                        kind, note = "held_retry", f" (no pude comprobar los subtítulos: {str(e)[:80]})"
+                        kind, opts, note = "unchecked", [swap], f" (no pude comprobar los subtítulos: {str(e)[:80]})"
+                if kind == "held":  # no rule above settled it: check the files here, nobody is asked
+                    size = (vby.get(did) or {}).get("size") or (it.get("incoming") or {}).get("size")
+                    if mapping:
+                        verdict, why2 = own_check(it, mapping, size, "latino" in why, probes)
+                    elif files:
+                        verdict, why2 = "bad", "sus ficheros no casan uno a uno con los episodios"
+                    else:
+                        verdict, why2 = None, "no veo sus ficheros"
+                    kind = {"ok": "held_ok", "bad": "held_bad"}.get(verdict, "unchecked")
+                    opts, tag = [imp if verdict == "ok" else swap], why2
+                    note = f" Comprobado aquí: {why2}."
                 out[key] = {"type": kind, "text": f"{head}: retenido por el import-check ({why}).{note}", "options": opts,
                             "show": show_of(it), "ep": span, "why": tag or (orig.group(1) if orig else "")}
             elif reason.startswith("No file in the download matched"):
@@ -1594,6 +1673,8 @@ data:
                         kind = "movie_ok"
                     elif verdict == "wrong":
                         kind, opts = "movie_wrong", [swap]
+                    else:
+                        kind, opts = "unchecked" if UNSURE.search(why2.lower()) else "nomatch", [swap]
                 elif other:
                     # A release of another season (arc) of the show: importing it would
                     # file the wrong episodes, so swapping is the only fix offered.
@@ -1608,6 +1689,7 @@ data:
                 elif mapping:
                     try:
                         bad, better = pack_problems(it, mapping, (vby.get(did) or {}).get("size"))
+                        bad += orphan_language(it["title_id"], [m["path"] for m in mapping], probes)
                     except Exception as e:
                         bad, better = [f"no pude comprobarlo: {str(e)[:80]}"], []
                     first = mapping[0]["path"].rsplit("/", 1)[-1]
@@ -1623,7 +1705,11 @@ data:
                         kind, opts = "pack_ok", [imp, swap]
                         note = " Cada fichero cae en un episodio distinto y vacío, y las duraciones cuadran."
                     else:
-                        note = " No lo importo solo: " + "; ".join(bad[:3]) + "."
+                        opts, note = [swap], " No lo importo: " + "; ".join(bad[:3]) + "."
+                        if all(UNSURE.search(b) for b in bad):
+                            kind = "unchecked"
+                elif did not in raw:
+                    kind, note = "unchecked", " No veo sus ficheros."
                 out[key] = {"type": kind, "text": f"{head}: ningún fichero de «{it['release_name']}» casó con {'la película' if movie else 'un episodio'}.{note}",
                             "options": opts, "title_id": it["title_id"], "show": show_of(it), "ep": span,
                             "why": other or (gb(vby[did].get("size") or 0) if kind == "redundant" else ""),
@@ -1706,9 +1792,13 @@ data:
                 out[f"orphan:h{h[:12]}"] = {**base, "type": "orphan_done", "why": gb(d.get("size") or 0),
                                             "text": head + ". Todos sus episodios ya tienen fichero: sobra.", "options": [drop]}
                 return
+            other = wrong_season(d["name"], d.get("title") or "", seasons_of(tid), {e["season"] for e, _ in slots.values()})
+            if other:  # Bleach Thousand-Year Blood War 15 is not S01E15, though number and length fit
+                out[f"orphan:h{h[:12]}"] = {**base, "type": "orphan_check", "why": d["name"][:60], "text": head + f". Es de «{other}», otra temporada.", "options": [drop]}
+                return
             mapping = pack_mapping(item, r)
             if not mapping:
-                out[f"orphan:h{h[:12]}"] = {**base, "type": "orphan_check", "text": head + ". Sus ficheros no casan uno a uno con los episodios.", "options": [drop]}
+                out[f"orphan:h{h[:12]}"] = {**base, "type": "orphan_check", "why": d["name"][:60], "text": head + ". Sus ficheros no casan uno a uno con los episodios.", "options": [drop]}
                 return
             try:
                 bad, better = pack_problems(item, mapping, d.get("size"))
@@ -1722,9 +1812,9 @@ data:
             if better:
                 note += " Al importar " + better_note(better) + "."
             if bad:
-                note = " No lo importo solo: " + "; ".join(bad[:3]) + "."
-            out[f"orphan:h{h[:12]}"] = {**base, "type": "orphan_check" if bad else "orphan_import", "why": d["name"][:60],
-                                        "text": head + "." + note, "options": [imp, drop]}
+                note = " No lo importo: " + "; ".join(bad[:3]) + "."
+            out[f"orphan:h{h[:12]}"] = {**base, "type": ("unchecked" if all(UNSURE.search(b) for b in bad) else "orphan_check") if bad else "orphan_import", "why": d["name"][:60],
+                                        "text": head + "." + note, "options": [drop] if bad else [imp, drop]}
 
         for d in mine:
             try:
@@ -2122,9 +2212,11 @@ data:
         "movie_wrong": "el fichero no era la película, busco otra versión",
         "pack_better": "pack importado, sustituye ficheros con menos puntos",
         "stalled_partial": "parada un día sin avanzar, busco otra versión",
-        "held": "retenida y sin respuesta, la rechazo y busco otra versión",
-        "held_retry": "retenida y sin respuesta, la rechazo y busco otra versión",
-        "nomatch": "ningún fichero encaja y sin respuesta, la rechazo y busco otra versión",
+        "held_ok": "estaba retenida, importada ({why})",
+        "held_bad": "estaba retenida y no vale ({why}), busco otra versión",
+        "unchecked": "un día sin poder comprobarla, la rechazo y busco otra versión",
+        "nomatch": "ningún fichero encaja, busco otra versión",
+        "orphan_check": "fallida que terminó después y no vale, borrada «{why}»",
         "stalled_upgrade": "parada ({why}) buscando mejora de un 1080p: quitada, dejo de buscar mejora",
         "disk": "borrados {why}",
         "disk_seeded": "borrados {why}",
@@ -2459,7 +2551,7 @@ data:
             # fix it below. Not when the user dismissed it or it was applied recently.
             pend = [p for p in same if p["status"] == "pending"]
             if pol == "auto" and c["type"] in SUPERSEDE and pend and not any(
-                    p["status"] == "dismissed" or (p["status"] in ("applied", "failed") and now - p.get("closed", 0) < REAPPLY_GRACE_S)
+                    p["status"] == "dismissed" or (p.get("auto") and p.get("type") == c["type"] and c["type"] not in RECUR_OK) or (p["status"] in ("applied", "failed") and now - p.get("closed", 0) < REAPPLY_GRACE_S)
                     for p in same):
                 for p in pend:
                     p["status"], p["closed"] = "superseded", now
@@ -2482,7 +2574,7 @@ data:
                     # day on one episode means HolyArrs keeps finding wrong ones: ask.
                     pol = "ask"
                     c = {**c, "text": c["text"] + f" Ya van {SWAPS_PER_SLOT_DAY} cambios hoy en estos episodios y sigue eligiendo otra temporada: decide tú."}
-            if pol == "ask" and c["type"] in TIMEOUT_TYPES and len(c["options"]) == 1 and pend:
+            if pol == "ask" and POLICY.get(c["type"]) == "auto" and pend:
                 if now - min(p["created"] for p in pend) >= (ASK_TIMEOUT_LOW_S if disk_low else ASK_TIMEOUT_S):
                     for p in pend:
                         p["status"], p["closed"] = "superseded", now
