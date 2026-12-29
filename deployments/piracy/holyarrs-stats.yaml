@@ -1,5 +1,5 @@
-# How far HolyArrs is from a complete library of shows: episodes missing or below
-# 1080p, shows affected, and the daily history HolyArrs doesn't keep. Read by the
+# How far HolyArrs is from a complete library of shows: episodes missing, on their
+# way, waiting for the AI's Spanish subtitles or below 1080p, shows affected, and the daily history HolyArrs doesn't keep. Read by the
 # work-vm-00 console panel (dotfiles, nix/pkgs/console-panel/holyarrs.go).
 apiVersion: v1
 kind: ConfigMap
@@ -18,8 +18,10 @@ data:
     URL, KEY = os.environ["HOLYARRS_URL"], os.environ["HOLYARRS_API_KEY"]
     DATA = os.environ.get("DATA", "/data")
     HISTORY, QUALITY = os.path.join(DATA, "history.json"), os.path.join(DATA, "quality.json")
-    EVERY, RETRY, STALE = 600, 60, 3600
+    SUBS = os.path.join(DATA, "subs.json")
+    EVERY, RETRY, STALE, SUBS_EVERY = 600, 60, 3600, 3600
     stats, stats_at = None, 0
+    translate, translate_at = {}, 0
 
 
     def get(path):
@@ -30,6 +32,42 @@ data:
 
     def count(show, key):
         return sum(s[key] for s in show["show"]["seasons"] if s["number"])
+
+
+    def on_the_way(show, key):
+        """Episodes without a file that are downloading or failed. HolyArrs also counts
+        there the better copies of episodes already in the library: those don't fit in
+        what the season lacks."""
+        return sum(min(s[key], s["episodes"] - s["in_library"]) for s in show["show"]["seasons"] if s["number"])
+
+
+    def to_translate(shows):
+        """Episodes in the library the AI has yet to translate, by show, by the rules of
+        holyarrs-subs-ai (discover.go): an anime .mkv with a subtitle track and none in
+        Spanish. The broker's own queue stops at 1000. Image tracks look like text here.
+        subs.json remembers each file's answer, as reading a show's copies takes seconds."""
+        anime = {t["id"] for t in shows if t["folder_path"].startswith("/tv/")}
+        lacking, offset = {}, 0
+        while True:
+            page = get(f"/subtitles/missing?kind=episode&language=es&limit=500&offset={offset}")
+            for m in page["missing"]:
+                if m.get("season") and m["title_id"] in anime:
+                    lacking.setdefault(m["title_id"], set()).add(str(m["file_id"]))
+            offset += 500
+            if offset >= page["total"]:
+                break
+        known, out = load(SUBS), {}
+        for title, files in lacking.items():
+            if not files <= known.keys():
+                for f in get(f"/titles/{title}/copies")["files"]:
+                    langs = (f.get("MediaInfo") or {}).get("subtitle_languages") or []
+                    known[str(f["ID"])] = (f["RelativePath"].lower().endswith(".mkv") and bool(langs)
+                                           and not {"es", "es-419"} & set(langs))
+                save(SUBS, known)
+            if n := sum(known.get(f, False) for f in files):
+                out[title] = n
+        save(SUBS, {f: known[f] for files in lacking.values() for f in files if f in known})
+        return out
 
 
     def below_1080p(show, quality):
@@ -92,19 +130,28 @@ data:
 
 
     def refresh():
-        global stats, stats_at
+        global stats, stats_at, translate, translate_at
         shows = [t for t in get("/titles?kind=show")["titles"] if t["kind"] == "show"]
         ids = {t["id"] for t in shows}
         followed = [t for t in shows if count(t, "kept")]
         missing = {t["id"]: count(t, "missing") for t in followed if count(t, "missing")}
         quality = load(QUALITY)
         low = {t["id"]: n for t in followed if (n := below_1080p(t, quality))}
+        coming = {t["id"]: n for t in shows if (n := on_the_way(t, "downloading"))}
+        failed = sum(on_the_way(t, "failed") for t in shows)
+        if time.time() - translate_at > SUBS_EVERY:
+            translate, translate_at = to_translate(shows), time.time()
         now = {
             "have": sum(count(t, "in_library") for t in shows),
             "missing": sum(missing.values()),
+            "downloading": sum(coming.values()),
+            "failed": failed,
+            "to_translate": sum(translate.values()),
             "below_1080p": sum(low.values()),
             "shows": len(followed),
             "shows_missing": len(missing),
+            "shows_downloading": len(coming),
+            "shows_to_translate": len(translate),
             "shows_below_1080p": len(low),
             "shows_incomplete": len(missing.keys() | low.keys()),
         }
@@ -132,7 +179,8 @@ data:
             out["trend_days"] = (today - datetime.date.fromisoformat(base)).days
             out["trend"] = {k: now[k] - days[base][k] for k in ("missing", "below_1080p", "shows_incomplete")}
         if new:
-            out["eta"] = (today + datetime.timedelta(now["missing"] * 7 / new)).isoformat()
+            left = now["missing"] + now["downloading"] + now["failed"]
+            out["eta"] = (today + datetime.timedelta(left * 7 / new)).isoformat()
         stats, stats_at = out, time.time()
 
 
@@ -191,7 +239,7 @@ spec:
       labels: {app: holyarrs-stats}
       annotations:
         # Bump when stats.py changes: a ConfigMap edit alone doesn't restart the pod.
-        stats-version: "1"
+        stats-version: "2"
     spec:
       # Only the nas nodes run the truenas-nfs-ssd-lan CSI driver; nas02 is HolyArrs' node.
       nodeSelector: {kubernetes.io/hostname: nas02-k3s}
