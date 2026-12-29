@@ -11,8 +11,9 @@ spec:
   # scratch database on the same server and compares it with the source, one
   # database a night in turn, so every one of them is read back every few weeks.
   #
-  # The share is on nas02 too. nas03 pulls each night's set at 04:30 and keeps
-  # 30 days (scripts/nas03-pgdumps.sh); nas02 also snapshots PGDATA hourly
+  # The share is on nas02 too. nas03 pulls the new sets at 04:30 and keeps
+  # 30 days (scripts/nas03-pgdumps.sh), but it is off except on Sundays, so that
+  # copy is weekly in practice; nas02 also snapshots PGDATA hourly
   # (scripts/nas02-pg-snapshots.sh). The run pings the Uptime Kuma monitor
   # "backup: piracy-postgres-backup" (scripts/uptime-backup-monitors.sh): up when
   # clean, down when anything fails, and Kuma pages by itself after 26h of
