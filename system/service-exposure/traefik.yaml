@@ -5,8 +5,8 @@
 # it, and only my own NetBird peers reach that. To move a site there, set on its Ingress:
 #   traefik.ingress.kubernetes.io/router.entrypoints: vpn
 #   cert-manager.io/cluster-issuer: letsencrypt-dns-ovh   (HTTP-01 cannot reach it)
-# and point its DNS record at 10.43.155.208 (the zone's wildcard is the public IP):
-# scripts/ovh-dns.sh, until deployments/external-dns has its token and does it.
+# deployments/external-dns then points its DNS record at 10.43.155.208 within 5
+# minutes (the zone's wildcard is the public IP).
 apiVersion: helm.cattle.io/v1
 kind: HelmChartConfig
 metadata:
