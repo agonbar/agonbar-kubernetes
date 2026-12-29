@@ -12,6 +12,21 @@ ssh nas00 'sudo mkdir -p /etc/rancher/k3s && sudo mv /tmp/config.yaml /etc/ranch
   && sudo systemctl restart k3s-agent'
 ```
 
+The server's (`ovh02-k3s-config.yaml`) goes the same way, with `systemctl restart k3s`.
+
+## A node with volumes died for real
+
+Since 2026-12-29 its iSCSI volumes do not move on their own. Kuma reports
+"<node> sin responder con N discos". Check that it is off (power, not ping: a stuck
+node does not answer ping either) and then:
+
+```sh
+kubectl annotate node <node> agonbar.io/confirmed-off=true
+```
+
+node-autotaint taints it within 2 minutes and the volumes move. See the header of
+`system/node-autotaint/node-autotaint.yaml`.
+
 ## Why nas00 has one
 
 Its Allocatable was the full 3.3Gi, so the scheduler treated a 2-core box with

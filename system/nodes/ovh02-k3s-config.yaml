@@ -1,0 +1,10 @@
+# Server flags on top of the ones in k3s.service.
+#
+# By default the attach-detach controller detaches a volume from a NotReady node after
+# 6 minutes without waiting for the unmount. A node that is only stuck still has it
+# mounted, and mounting an iSCSI ext4 on a second node corrupts it (jellyfin-config,
+# 2026-12-12). With this, a volume moves only when the old node lets go of it, or when
+# the node carries the out-of-service taint, which node-autotaint puts on a node with
+# volumes only after a person confirms it is off.
+kube-controller-manager-arg:
+  - "disable-force-detach-on-timeout=true"

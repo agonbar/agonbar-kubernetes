@@ -8,6 +8,22 @@
 # Terminating pods get force-deleted. When a node returns to Ready=True,
 # the taint is removed.
 #
+# That taint is a promise that the node is OFF, and NotReady does not prove it.
+# On 2026-12-12 orange-pi5 was only out of memory: this loop tainted it, nas02-k3s
+# mounted jellyfin-config while orange-pi5 still had it mounted, and two hours of
+# double writing corrupted the ext4 and Jellyfin's database. So a node that still
+# holds attached volumes is never tainted on its own. It is reported to Kuma and
+# waits for a person to check that it is really off (power, not ping) and run:
+#
+#   kubectl annotate node <node> agonbar.io/confirmed-off=true
+#
+# The annotation is dropped when the node comes back. Nodes without attached
+# volumes are still tainted automatically. The other half of this is
+# disable-force-detach-on-timeout on the server (system/nodes/ovh02-k3s-config.yaml),
+# without which Kubernetes detaches by itself after 6 minutes.
+#
+# The same loop reports ext4 errors, found by the ext4-watch DaemonSet below.
+#
 # This is the "Layer 1" automation discussed in the runbook
 # `runbooks/node-out-of-service-taint.md`. Outgrowth path: replace with
 # NHC + SNR (see `runbooks/node-healthcheck-operator-migration.md`).
@@ -25,6 +41,12 @@ rules:
   - apiGroups: [""]
     resources: ["nodes"]
     verbs: ["get", "list", "watch", "patch"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["volumeattachments"]
+    verbs: ["list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -53,15 +75,25 @@ data:
     UNREADY_THRESHOLD_SECONDS="${UNREADY_THRESHOLD_SECONDS:-300}"
 
     NOW=$(date -u +%s)
+    PROBLEMS=/tmp/problems; : > "$PROBLEMS"
 
-    kubectl get nodes -o json | jq -r '
+    # node name, one line per attached volume. A failed list must not read as "none attached".
+    # Files, not pipes: set -e only stops on a failed kubectl outside a pipeline.
+    kubectl get volumeattachments -o json > /tmp/va.json
+    jq -r '.items[] | select(.status.attached) | .spec.nodeName' /tmp/va.json > /tmp/attached
+
+    kubectl get nodes -o json > /tmp/nodes.json
+    jq -r '
       .items[] |
       . as $n |
       ($n.spec.taints // [] | map(select(.key=="'"$TAINT_KEY"'")) | length) as $has_taint |
       ($n.status.conditions[] | select(.type=="Ready")) as $cond |
-      "\($n.metadata.name)\t\($cond.status)\t\($cond.lastTransitionTime | fromdateiso8601)\t\($has_taint)"
-    ' | while IFS="$(printf '\t')" read -r name status transition_epoch has_taint; do
+      ($n.metadata.annotations["agonbar.io/confirmed-off"] // "false") as $off |
+      "\($n.metadata.name)\t\($cond.status)\t\($cond.lastTransitionTime | fromdateiso8601)\t\($has_taint)\t\($off)"
+    ' /tmp/nodes.json > /tmp/nodes
+    while IFS="$(printf '\t')" read -r name status transition_epoch has_taint off; do
       age=$((NOW - transition_epoch))
+      vols=$(grep -cx "$name" /tmp/attached || true)
 
       case "$status" in
         True)
@@ -69,9 +101,15 @@ data:
             echo "[recover] $name is Ready; removing $TAINT_KEY taint"
             kubectl taint node "$name" "${TAINT_KEY}-" || true
           fi
+          if [ "$off" = "true" ]; then
+            kubectl annotate node "$name" agonbar.io/confirmed-off- || true
+          fi
           ;;
         Unknown|False)
-          if [ "$age" -gt "$UNREADY_THRESHOLD_SECONDS" ] && [ "$has_taint" = "0" ]; then
+          if [ "$age" -gt "$UNREADY_THRESHOLD_SECONDS" ] && [ "$has_taint" = "0" ] && [ "$vols" -gt 0 ] && [ "$off" != "true" ]; then
+            echo "[hold]  $name Ready=$status for ${age}s with $vols volumes attached; not tainting until confirmed-off"
+            echo "$name sin responder con $vols discos" >> "$PROBLEMS"
+          elif [ "$age" -gt "$UNREADY_THRESHOLD_SECONDS" ] && [ "$has_taint" = "0" ]; then
             echo "[evict] $name Ready=$status for ${age}s (> $UNREADY_THRESHOLD_SECONDS); applying $TAINT_KEY"
             kubectl taint node "$name" "${TAINT_KEY}=:NoExecute" --overwrite || true
           else
@@ -79,7 +117,24 @@ data:
           fi
           ;;
       esac
-    done
+    done < /tmp/nodes
+
+    # ext4-watch pods are not Ready when their node has ext4 errors. Only Running pods on
+    # Ready nodes count: on a dead node every pod goes NotReady.
+    awk -F'\t' '$2=="True"{print $1}' /tmp/nodes > /tmp/ready
+    kubectl -n kube-system get pods -l app=ext4-watch -o json | jq -r '
+      .items[] | select(.status.phase=="Running") |
+      select(now - (.status.startTime | fromdateiso8601) > 120) |
+      select(any(.status.conditions[]; .type=="Ready" and .status!="True")) | .spec.nodeName' |
+    while read -r name; do
+      grep -qx "$name" /tmp/ready && echo "errores ext4 en $name" >> "$PROBLEMS"
+    done || true
+
+    if [ -s "$PROBLEMS" ]; then status=down; msg=$(paste -sd, "$PROBLEMS"); echo "[alert] $msg"; else status=up; msg=OK; fi
+    if [ -n "${KUMA_TOKEN:-}" ]; then
+      curl -fsS -m 10 -o /dev/null -G "http://uptime.agonbar.svc.cluster.local:3001/api/push/$KUMA_TOKEN" \
+        --data-urlencode "status=$status" --data-urlencode "msg=$msg" || echo "kuma push failed"
+    fi
 ---
 # A long-running loop rather than a CronJob. The CronJob created and deleted a
 # pod every 2 minutes, and every pod change makes the k3s network policy
@@ -124,12 +179,18 @@ spec:
           env:
             - name: UNREADY_THRESHOLD_SECONDS
               value: "300"
+            - name: KUMA_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: uptime-push-nodes
+                  key: token
+                  optional: true
           resources:
             requests:
               cpu: 10m
               memory: 32Mi
             limits:
-              memory: 64Mi
+              memory: 128Mi
           volumeMounts:
             - name: script
               mountPath: /script
@@ -138,3 +199,62 @@ spec:
           configMap:
             name: node-autotaint-script
             defaultMode: 0555
+---
+# ext4-watch: a pod per node that is Ready only while every ext4 on the node has an
+# error count of 0. The count lives in the superblock, so it survives a remount and
+# only e2fsck clears it. Jellyfin wrote for 17 days on a volume whose kernel log said
+# "running e2fsck is recommended" because nothing was reading it. To repair one:
+# scripts/iscsi-pvc-fsck.sh.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: ext4-watch
+  namespace: kube-system
+spec:
+  selector:
+    matchLabels:
+      app: ext4-watch
+  template:
+    metadata:
+      labels:
+        app: ext4-watch
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: watch
+          image: alpine:3.22
+          command:
+            - /bin/sh
+            - -c
+            - |
+              trap 'exit 0' TERM
+              while true; do
+                for f in /host/sys/fs/ext4/*/errors_count; do
+                  [ -e "$f" ] || continue
+                  n=$(cat "$f"); [ "$n" = 0 ] || echo "$f: $n errors"
+                done
+                sleep 600 & wait $!
+              done
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - for f in /host/sys/fs/ext4/*/errors_count; do [ ! -e "$f" ] || [ "$(cat "$f")" = 0 ] || exit 1; done
+            periodSeconds: 60
+            timeoutSeconds: 10
+          resources:
+            requests:
+              cpu: 1m
+              memory: 4Mi
+            limits:
+              memory: 32Mi
+          volumeMounts:
+            - name: sys
+              mountPath: /host/sys/fs
+              readOnly: true
+      volumes:
+        - name: sys
+          hostPath:
+            path: /sys/fs

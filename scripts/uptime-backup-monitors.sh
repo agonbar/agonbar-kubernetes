@@ -44,6 +44,8 @@ MONITORS=(
   # Not backups either: every 10 min, the DNS servers of each LAN (deployments/*/dns-watch.yaml).
   "dns: aya|1|aya|deployments/aya|uptime-push-dns"
   "dns: lamg|1|lamg|deployments/lamg|uptime-push-dns"
+  # Every 2 min from system/node-autotaint: a dead node holding iSCSI volumes, or ext4 errors on any node.
+  "nodes: iscsi and ext4|1|kube-system|system/node-autotaint|uptime-push-nodes"
 )
 
 # One more, in the same format, for a monitor whose name does not belong in a public repo.

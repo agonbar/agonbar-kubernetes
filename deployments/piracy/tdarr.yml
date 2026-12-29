@@ -132,12 +132,14 @@ spec:
                       periodSeconds: 30
                       timeoutSeconds: 15
                       failureThreshold: 5
+                  # 4Gi let a FileJSONDB getAll take over half of orange-pi5's 7.5G
+                  # and livelock it (2026-12-12). At the cap only Tdarr restarts.
                   resources:
                       requests:
-                          memory: 512Mi
+                          memory: 1Gi
                           cpu: 200m
                       limits:
-                          memory: 4Gi
+                          memory: 2560Mi
                           cpu: 4000m
                 # JobReports are write-once diagnostic logs and Tdarr never
                 # prunes them. They had grown to 47.5k files / 2.9 GB on this
@@ -192,6 +194,17 @@ spec:
             # it through the Service, so it is not tied to orange-pi5 any more.
             nodeSelector:
                 svccontroller.k3s.cattle.io/lbpool: lamg
+            # Any node of the site will do, but orange-pi5 already carries Jellyfin
+            # and has the least memory to spare.
+            affinity:
+                nodeAffinity:
+                    preferredDuringSchedulingIgnoredDuringExecution:
+                        - weight: 100
+                          preference:
+                              matchExpressions:
+                                  - key: kubernetes.io/hostname
+                                    operator: NotIn
+                                    values: [orange-pi5]
 ---
 apiVersion: v1
 kind: Service

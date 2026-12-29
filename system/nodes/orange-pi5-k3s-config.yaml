@@ -1,0 +1,11 @@
+# orange-pi5 has 7.5G and no swap to speak of. k3s passes its own eviction-hard
+# (nodefs and imagefs only), which drops the kubelet's memory default, so nothing was
+# ever evicted for memory: on 2026-12-12 the node ran out, stopped answering for two
+# hours and ended with jellyfin-config mounted on two nodes. With these the kubelet
+# sheds pods while it can still answer.
+kubelet-arg:
+  - "system-reserved=memory=600Mi"
+  - "eviction-hard=memory.available<300Mi,nodefs.available<5%,imagefs.available<5%"
+  - "eviction-soft=memory.available<600Mi"
+  - "eviction-soft-grace-period=memory.available=1m30s"
+  - "eviction-max-pod-grace-period=60"
