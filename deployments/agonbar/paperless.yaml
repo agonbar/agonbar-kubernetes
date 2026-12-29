@@ -80,8 +80,21 @@ spec:
               mountPath: /usr/src/paperless/consume
           resources:
             requests:
-              cpu: 5m
-              memory: 30Mi
+              cpu: 100m
+              memory: 600Mi
+          # Migrations, search index and Django checks run before the port opens:
+          # about 3 min on nas00, where liveness killed it 158 times in 17 h.
+          startupProbe:
+            httpGet:
+              path: /
+              port: 8000
+              # newer paperless rejects the pod IP as Host (DisallowedHost -> 400)
+              httpHeaders:
+                - name: Host
+                  value: paperless.${BASE_DOMAIN}
+            periodSeconds: 10
+            timeoutSeconds: 10
+            failureThreshold: 60
           livenessProbe:
             httpGet:
               path: /
@@ -90,7 +103,6 @@ spec:
               httpHeaders:
                 - name: Host
                   value: paperless.${BASE_DOMAIN}
-            initialDelaySeconds: 60
             periodSeconds: 30
             timeoutSeconds: 10
             failureThreshold: 6
@@ -118,6 +130,24 @@ spec:
       nodeSelector:
         kubernetes.io/arch: amd64
         svccontroller.k3s.cattle.io/lbpool: lamg
+      # Any lamg node except nas00 (1.2 GB allocatable); nas02-k3s preferred.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: NotIn
+                    values:
+                      - nas00
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values:
+                      - nas02-k3s
 
 ---
 kind: Service
