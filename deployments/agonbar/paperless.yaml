@@ -174,7 +174,9 @@ metadata:
   name: paperless-https
   namespace: agonbar
   annotations:
-    cert-manager.io/cluster-issuer: letsencrypt-prod
+    # Only on NetBird. DNS: A record to traefik-vpn (scripts/ovh-dns.sh).
+    traefik.ingress.kubernetes.io/router.entrypoints: vpn
+    cert-manager.io/cluster-issuer: letsencrypt-dns-ovh
 spec:
   ingressClassName: traefik
   rules:
