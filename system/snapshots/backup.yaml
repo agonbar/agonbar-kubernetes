@@ -161,6 +161,22 @@ data:
       done
     }
 
+    # Never ask democratic-csi for less than 1Gi. NFS snapshots report the space
+    # used as restoreSize (108Ki, 521796096), the driver creates the volume at its
+    # 1Gi minimum, and on a retry it compares both sizes as strings, so
+    # "1073741824" < "521796096" is true and it answers ALREADY_EXISTS forever.
+    # One slow TrueNAS API call was then enough to lose the volume for the night
+    # and leave the clone behind (paperless-redis and homeassistant, 2026-12-30).
+    at_least_1gi() {
+      case "$1" in
+        *Ki) BYTES=$(( ${1%Ki} * 1024 )) ;;
+        *Mi) BYTES=$(( ${1%Mi} * 1048576 )) ;;
+        ""|*[!0-9]*) echo "$1"; return ;;
+        *) BYTES=$1 ;;
+      esac
+      if [ "${BYTES}" -lt 1073741824 ]; then echo 1Gi; else echo "$1"; fi
+    }
+
     backup_pvc() {
       NS="$1"
       PVC="$2"
@@ -233,6 +249,7 @@ data:
       RESTORE_SIZE=$(kubectl get volumesnapshot "${SNAP_NAME}" -n "${NS}" \
         -o jsonpath='{.status.restoreSize}' || true)
       echo "[${NS}/${PVC}] Snapshot ready, restore size: ${RESTORE_SIZE}"
+      TEMP_SIZE=$(at_least_1gi "${RESTORE_SIZE}")
 
       # 4. create temp PVC from snapshot
       cat <<PVC_EOF | kubectl apply -f -
@@ -247,17 +264,18 @@ data:
       storageClassName: ${SNAPSHOT_CLASS}
       resources:
         requests:
-          storage: ${RESTORE_SIZE}
+          storage: ${TEMP_SIZE}
       dataSource:
         name: ${SNAP_NAME}
         kind: VolumeSnapshot
         apiGroup: snapshot.storage.k8s.io
     PVC_EOF
 
-      # 5. wait for temp PVC bound
+      # 5. wait for temp PVC bound. 600s: a create that times out against a busy
+      # nas02 takes up to 90s to fail, and the retries need room after it.
       echo "[${NS}/${PVC}] Waiting for temp PVC to be bound..."
       if ! kubectl wait "pvc/${TEMP_PVC}" -n "${NS}" \
-        --for=jsonpath='{.status.phase}'=Bound --timeout=300s; then
+        --for=jsonpath='{.status.phase}'=Bound --timeout=600s; then
         echo "[${NS}/${PVC}] ERROR: Temp PVC not bound, cleaning up"
         kubectl delete pvc "${TEMP_PVC}" -n "${NS}" --ignore-not-found 2>/dev/null || true
         kubectl delete volumesnapshot "${SNAP_NAME}" -n "${NS}" --ignore-not-found 2>/dev/null || true
