@@ -20,7 +20,7 @@ metadata:
   labels:
     app: strata
 spec:
-  replicas: 0  # 2026-12-30: GPU lent to the UD v3.5 / new NInfer comparison; back to 1 before 19:00 (subtitles)
+  replicas: 1
   strategy:
     type: Recreate  # una GPU y un hostPath
   selector:
@@ -39,7 +39,7 @@ spec:
       terminationGracePeriodSeconds: 60
       containers:
         - name: ninfer
-          image: ghcr.io/iamwavecut/ninfer-all@sha256:efd0c080a4e006b57f7dc99594591fbeed14ce900d1c01af2079ec8895062f8f
+          image: ghcr.io/iamwavecut/ninfer-all@sha256:ae7d0ed838ca4aaf787d7f27a6b6aa6f0a8973b40be309a49a90931eac6dfe48  # 2026-12-30.2 (cuda13.4-e5c58cee941c)
           args:
             - serve
             - --models-preset
