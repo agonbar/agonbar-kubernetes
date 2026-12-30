@@ -78,7 +78,9 @@ metadata:
   namespace: agonbar
   annotations:
     kubernetes.io/ingress.class: traefik
-    cert-manager.io/cluster-issuer: letsencrypt-prod
+    # Only on NetBird. external-dns writes the DNS record from this annotation.
+    traefik.ingress.kubernetes.io/router.entrypoints: vpn
+    cert-manager.io/cluster-issuer: letsencrypt-dns-ovh
 spec:
   ingressClassName: traefik
   rules:
@@ -108,8 +110,119 @@ metadata:
 
 data:
   glance.yml: |
+    # The Panel page reads work-vm-00's console-panel (dotfiles,
+    # nix/pkgs/console-panel), the same JSON as the wall panel. Do not write a
+    # dollar sign in the templates: ArgoCD runs envsubst over this file.
+    document:
+      head: |
+        <script>if (location.pathname === "/") setInterval(() => { if (!document.hidden) location.reload(); }, 60000);</script>
     pages:
-      - name: Home
+      - name: Panel
+        width: wide
+        columns:
+          - size: small
+            widgets:
+              - type: custom-api
+                title: work-vm-00
+                cache: 15s
+                url: http://100.72.0.8:9105/state.json
+                template: |
+                  <ul class="list list-gap-14">
+                  {{ range .JSON.Array "gpus" }}
+                  <li><div class="flex justify-between"><span class="color-highlight">{{ .String "name" }}</span><span>{{ printf "%.0f" (.Float "util") }}% · {{ printf "%.0f" (.Float "temp") }} °C · {{ printf "%.0f" (.Float "power_w") }} W</span></div>
+                  <div style="height:6px;border-radius:3px;background:var(--color-widget-background-highlight);margin-top:4px"><div style="height:6px;border-radius:3px;max-width:100%;background:var(--color-primary);width:{{ printf "%.0f" (.Float "util") }}%"></div></div>
+                  <div class="size-h6 margin-top-5">Memoria {{ printf "%.1f" (.Float "used_gb") }} de {{ printf "%.0f" (.Float "total_gb") }} GB</div></li>
+                  {{ end }}
+                  <li><div class="flex justify-between"><span>CPU</span><span class="color-highlight">{{ printf "%.0f" (.JSON.Float "host.cpu_pct") }}%</span></div><div style="height:6px;border-radius:3px;background:var(--color-widget-background-highlight);margin-top:4px"><div style="height:6px;border-radius:3px;max-width:100%;background:var(--color-primary);width:{{ printf "%.0f" (.JSON.Float "host.cpu_pct") }}%"></div></div></li>
+                  <li><div class="flex justify-between"><span>RAM</span><span class="color-highlight">{{ printf "%.1f" (.JSON.Float "host.mem_used_gb") }} de {{ printf "%.0f" (.JSON.Float "host.mem_total_gb") }} GB</span></div><div style="height:6px;border-radius:3px;background:var(--color-widget-background-highlight);margin-top:4px"><div style="height:6px;border-radius:3px;max-width:100%;background:var(--color-primary);width:{{ printf "%.0f" (mul (div (.JSON.Float "host.mem_used_gb") (.JSON.Float "host.mem_total_gb")) 100.0) }}%"></div></div></li>
+                  <li><div class="flex justify-between"><span>Disco</span><span class="color-highlight">{{ printf "%.0f" (.JSON.Float "host.disk_used_gb") }} de {{ printf "%.0f" (.JSON.Float "host.disk_total_gb") }} GB</span></div><div style="height:6px;border-radius:3px;background:var(--color-widget-background-highlight);margin-top:4px"><div style="height:6px;border-radius:3px;max-width:100%;background:var(--color-primary);width:{{ printf "%.0f" (mul (div (.JSON.Float "host.disk_used_gb") (.JSON.Float "host.disk_total_gb")) 100.0) }}%"></div></div></li>
+                  </ul>
+
+              - type: custom-api
+                title: LLM local
+                cache: 15s
+                url: http://100.72.0.8:9105/state.json
+                template: |
+                  <ul class="list list-gap-10">
+                  <li class="flex justify-between"><span>Ocupado</span><span class="color-highlight">{{ .JSON.Int "llm.busy" }} de {{ .JSON.Int "llm.slots" }}</span></li>
+                  <li class="flex justify-between"><span>Escribe</span><span class="color-highlight">{{ printf "%.0f" (.JSON.Float "llm.gen_tps") }} tokens/s</span></li>
+                  <li class="flex justify-between"><span>Lee</span><span class="color-highlight">{{ printf "%.0f" (.JSON.Float "llm.prompt_tps") }} tokens/s</span></li>
+                  <li class="flex justify-between"><span>Peticiones en la última hora</span><span class="color-highlight">{{ .JSON.Int "llm.requests_last_hour" | formatNumber }}</span></li>
+                  </ul>
+
+          - size: full
+            widgets:
+              - type: custom-api
+                title: Tdarr
+                cache: 15s
+                url: http://100.72.0.8:9105/state.json
+                template: |
+                  <div class="flex justify-between margin-bottom-10"><span>En cola: <span class="color-highlight">{{ .JSON.Int "tdarr.queue" | formatNumber }}</span></span><span>Revisiones: <span class="color-highlight">{{ .JSON.Int "tdarr.health" | formatNumber }}</span></span></div>
+                  <ul class="list list-gap-14">
+                  {{ range .JSON.Array "tdarr.workers" }}
+                  <li><div class="text-truncate color-highlight">{{ .String "file" }}</div>
+                  <div style="height:6px;border-radius:3px;background:var(--color-widget-background-highlight);margin-top:4px"><div style="height:6px;border-radius:3px;max-width:100%;background:var(--color-primary);width:{{ printf "%.0f" (.Float "pct") }}%"></div></div>
+                  <div class="flex justify-between size-h6 margin-top-5"><span>{{ .String "node" }} · {{ .String "kind" }}</span><span>{{ printf "%.0f" (.Float "pct") }}% · {{ printf "%.0f" (.Float "fps") }} fps · quedan {{ .String "eta" }}</span></div></li>
+                  {{ else }}<li>Nada en marcha</li>
+                  {{ end }}
+                  </ul>
+
+              - type: custom-api
+                title: Colas de Temporal
+                cache: 15s
+                url: http://100.72.0.8:9105/state.json
+                template: |
+                  <ul class="list list-gap-10">
+                  {{ range .JSON.Array "temporal" }}<li class="flex justify-between"><span class="text-truncate">{{ .String "name" }}</span><span class="{{ if gt (.Int "backlog") 0 }}color-highlight{{ else }}color-subdue{{ end }}">{{ .Int "backlog" | formatNumber }}</span></li>{{ else }}<li>Sin datos</li>{{ end }}
+                  </ul>
+
+          - size: small
+            widgets:
+              - type: custom-api
+                title: HolyArrs
+                cache: 1m
+                url: http://100.72.0.8:9105/state.json
+                template: |
+                  {{ if .JSON.Exists "holyarrs.have" }}
+                  <ul class="list list-gap-10">
+                  <li class="flex justify-between"><span>Tiene</span><span class="color-highlight">{{ .JSON.Int "holyarrs.have" | formatNumber }}</span></li>
+                  <li class="flex justify-between"><span>Faltan</span><span class="color-highlight">{{ .JSON.Int "holyarrs.missing" | formatNumber }}</span></li>
+                  <li class="flex justify-between"><span>Descargando</span><span class="color-highlight">{{ .JSON.Int "holyarrs.downloading" | formatNumber }}</span></li>
+                  <li class="flex justify-between"><span>Por traducir</span><span class="color-highlight">{{ .JSON.Int "holyarrs.to_translate" | formatNumber }}</span></li>
+                  <li class="flex justify-between"><span>Sin subtítulos</span><span class="color-highlight">{{ .JSON.Int "holyarrs.no_subs" | formatNumber }}</span></li>
+                  <li class="flex justify-between"><span>Por debajo de 1080p</span><span class="color-highlight">{{ .JSON.Int "holyarrs.below_1080p" | formatNumber }}</span></li>
+                  <li class="flex justify-between"><span>Fallidos</span><span class="color-highlight">{{ .JSON.Int "holyarrs.failed" | formatNumber }}</span></li>
+                  <li class="flex justify-between"><span>Series incompletas</span><span class="color-highlight">{{ .JSON.Int "holyarrs.shows_incomplete" | formatNumber }} de {{ .JSON.Int "holyarrs.shows" | formatNumber }}</span></li>
+                  <li class="flex justify-between"><span>Importados hoy</span><span class="color-highlight">{{ .JSON.Int "holyarrs.imported_today" | formatNumber }}</span></li>
+                  {{ if .JSON.String "holyarrs.eta" }}<li class="flex justify-between"><span>Terminaría el</span><span class="color-highlight">{{ .JSON.String "holyarrs.eta" }}</span></li>{{ end }}
+                  </ul>
+                  {{ else }}<p>Sin datos</p>{{ end }}
+
+              - type: custom-api
+                title: Subtítulos
+                cache: 1m
+                url: http://100.72.0.8:9105/state.json
+                template: |
+                  {{ if .JSON.Exists "subs.pending_jobs" }}
+                  <ul class="list list-gap-10">
+                  <li class="flex justify-between"><span>Pendientes</span><span class="color-highlight">{{ .JSON.Int "subs.pending_jobs" | formatNumber }}</span></li>
+                  <li class="flex justify-between"><span>Líneas pendientes</span><span class="color-highlight">{{ .JSON.Int "subs.pending_lines" | formatNumber }}</span></li>
+                  <li class="flex justify-between"><span>Hechos en 24 h</span><span class="color-highlight">{{ .JSON.Int "subs.done_24h_jobs" | formatNumber }}</span></li>
+                  <li class="flex justify-between"><span>Líneas por hora</span><span class="color-highlight">{{ printf "%.0f" (.JSON.Float "subs.rate_lines_per_hour") }}</span></li>
+                  <li class="flex justify-between"><span>Fallidos</span><span class="color-highlight">{{ .JSON.Int "subs.failed" | formatNumber }}</span></li>
+                  </ul>
+                  <div class="margin-top-10 size-h6">Traduciendo ahora</div>
+                  <ul class="list">{{ range .JSON.Array "subs.leased" }}<li class="text-truncate color-highlight">{{ .String "" }}</li>{{ else }}<li>Nada</li>{{ end }}</ul>
+                  {{ else }}<p>Sin datos</p>{{ end }}
+
+              - type: custom-api
+                title: Errores del panel
+                cache: 15s
+                url: http://100.72.0.8:9105/state.json
+                template: |
+                  <ul class="list">{{ range .JSON.Array "errors.@values" }}<li class="color-negative">{{ .String "" }}</li>{{ else }}<li class="color-positive">Todas las fuentes responden</li>{{ end }}</ul>
+
+      - name: Noticias
         columns:
           - size: small
             widgets:
