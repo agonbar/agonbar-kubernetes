@@ -101,7 +101,7 @@ Each namespace directory holds a `namespace.yaml`, the app manifests and a
 | `agonbar` | Personal services: Vaultwarden, Forgejo, Paperless-ngx, MinIO, Uptime Kuma, Glance, Reactive Resume, Slash, TeamSpeak 6, static websites, and two apps of mine (Banderillo, Espuma Chat) |
 | `aya` | Smart home for the aya house: Home Assistant, Pi-hole, DHCP, EMQX (MQTT), Hyperion ambient lighting |
 | `lamg` | Smart home and media for the lamg house: Home Assistant, Zigbee2MQTT, EMQX, Plex, Syncthing, netboot.xyz, code-server, NVIDIA and generic device plugins |
-| `piracy` | Media library automation: Prowlarr, HolyArrs, qBittorrent, Jellyfin, Seerr, Tdarr with a VMAF quality sidecar, Suwayomi, RomM, GameVault, BookOrbit, a manga OCR pipeline, plus small tools of mine (anisub) |
+| `piracy` | Media library automation: Prowlarr, HolyArrs, qBittorrent, Jellyfin, Seerr, Tdarr with a VMAF quality sidecar, Suwayomi, RomM, GameVault, BookOrbit, a manga OCR pipeline |
 | `immich` | Immich photo library: server, machine learning, Postgres with VectorChord, Valkey |
 | `dawarich` | Dawarich location history with PostGIS and Redis |
 | `games` | Game servers (Satisfactory, Palworld, Enshrouded, Factorio, VMaNGOS) and a status page of mine that starts them on demand and stops them after 2 h idle |

@@ -849,8 +849,6 @@ data:
     # the pre-migration volumes, which are mounted by 0 pods: the nightly run
     # was copying frozen rollback copies and skipping the data in use. The
     # coverage check caught it once the run stopped dying early (59dd89e).
-    # anisub-data: PVC deleted, entry removed 2026-09-10.
-    backup_pvc piracy bazarr-config-nfs
     # cruncharr has no PVC since 2026-09-24: its config and downloads are both
     # direct NFS mounts off nas02 and its database moved to Postgres. Which
     # means this job covers none of it any more, same as knowledge and trek.
@@ -860,26 +858,16 @@ data:
     # lo que importa es la base y los metadatos, no los instaladores: la
     # biblioteca de _ADRIAN ya se importo y se vacio (137GB -> 29.5MB).
     backup_pvc piracy gamevault-data
-    # houndarr salio de iSCSI a local-path el 2026-09-02 (f2da258) porque su
-    # SQLite se corrompio dos veces. El PVC viejo `houndarr-data` sigue existiendo
-    # y ya no lo monta nadie: seguir copiandolo daria verde sobre datos congelados.
-    # Lo critico aqui no es solo houndarr.db, es houndarr.masterkey (44 bytes), que
-    # cifra las credenciales: sin el, restaurar la base de datos no sirve de nada.
-    backup_local_path_pvc piracy houndarr-data-local
     backup_pvc piracy jellyfin-config
-    backup_pvc piracy lidarr-config-nfs
     backup_pvc piracy prowlarr-config-nfs
     backup_pvc piracy qbittorrent-config-nfs
-    backup_pvc piracy radarr-config-nfs
     backup_pvc piracy romm-data-nfs
     backup_pvc piracy seerr-config-nfs
     backup_pvc piracy slskd-config
-    backup_pvc piracy sonarr-config-nfs
     backup_pvc piracy tachidesk-data-nfs
     backup_pvc piracy tdarr-config-nfs
     backup_pvc piracy tdarr-server
 
-    # holyarrs is replacing sonarr, radarr and lidarr.
     backup_local_path_pvc piracy holyarrs-config
     # The daily history HolyArrs itself does not keep.
     backup_pvc piracy holyarrs-stats-data

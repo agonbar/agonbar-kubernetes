@@ -491,53 +491,6 @@ spec:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: restore-bazarr-config
-  namespace: piracy
-  labels:
-    app: pvc-restore
-spec:
-  backoffLimit: 2
-  activeDeadlineSeconds: 3600
-  template:
-    spec:
-      restartPolicy: Never
-      containers:
-        - name: rsync
-          image: alpine:latest
-          command:
-            - sh
-            - -c
-            - |
-              apk add --no-cache rsync
-              rsync -av /backup/piracy/bazarr-config/ /data/
-              echo "Restore complete: bazarr-config"
-          volumeMounts:
-            - name: data
-              mountPath: /data
-            - name: backup
-              mountPath: /backup
-              readOnly: true
-          resources:
-            requests:
-              cpu: 100m
-              memory: 128Mi
-            limits:
-              cpu: "1"
-              memory: 512Mi
-      volumes:
-        - name: data
-          persistentVolumeClaim:
-            claimName: bazarr-config
-        - name: backup
-          nfs:
-            server: 192.168.0.29
-            path: /mnt/RAID/docker/backups-iscsi
-      nodeSelector:
-        svccontroller.k3s.cattle.io/lbpool: lamg
----
-apiVersion: batch/v1
-kind: Job
-metadata:
   name: restore-cruncharr-config
   namespace: piracy
   labels:
@@ -679,53 +632,6 @@ spec:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: restore-lidarr-config
-  namespace: piracy
-  labels:
-    app: pvc-restore
-spec:
-  backoffLimit: 2
-  activeDeadlineSeconds: 3600
-  template:
-    spec:
-      restartPolicy: Never
-      containers:
-        - name: rsync
-          image: alpine:latest
-          command:
-            - sh
-            - -c
-            - |
-              apk add --no-cache rsync
-              rsync -av /backup/piracy/lidarr-config/ /data/
-              echo "Restore complete: lidarr-config"
-          volumeMounts:
-            - name: data
-              mountPath: /data
-            - name: backup
-              mountPath: /backup
-              readOnly: true
-          resources:
-            requests:
-              cpu: 100m
-              memory: 128Mi
-            limits:
-              cpu: "1"
-              memory: 512Mi
-      volumes:
-        - name: data
-          persistentVolumeClaim:
-            claimName: lidarr-config
-        - name: backup
-          nfs:
-            server: 192.168.0.29
-            path: /mnt/RAID/docker/backups-iscsi
-      nodeSelector:
-        svccontroller.k3s.cattle.io/lbpool: lamg
----
-apiVersion: batch/v1
-kind: Job
-metadata:
   name: restore-prowlarr-config
   namespace: piracy
   labels:
@@ -810,53 +716,6 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: qbittorrent-config
-        - name: backup
-          nfs:
-            server: 192.168.0.29
-            path: /mnt/RAID/docker/backups-iscsi
-      nodeSelector:
-        svccontroller.k3s.cattle.io/lbpool: lamg
----
-apiVersion: batch/v1
-kind: Job
-metadata:
-  name: restore-radarr-config
-  namespace: piracy
-  labels:
-    app: pvc-restore
-spec:
-  backoffLimit: 2
-  activeDeadlineSeconds: 3600
-  template:
-    spec:
-      restartPolicy: Never
-      containers:
-        - name: rsync
-          image: alpine:latest
-          command:
-            - sh
-            - -c
-            - |
-              apk add --no-cache rsync
-              rsync -av /backup/piracy/radarr-config/ /data/
-              echo "Restore complete: radarr-config"
-          volumeMounts:
-            - name: data
-              mountPath: /data
-            - name: backup
-              mountPath: /backup
-              readOnly: true
-          resources:
-            requests:
-              cpu: 100m
-              memory: 128Mi
-            limits:
-              cpu: "1"
-              memory: 512Mi
-      volumes:
-        - name: data
-          persistentVolumeClaim:
-            claimName: radarr-config
         - name: backup
           nfs:
             server: 192.168.0.29
@@ -961,53 +820,6 @@ spec:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: restore-sonarr-config
-  namespace: piracy
-  labels:
-    app: pvc-restore
-spec:
-  backoffLimit: 2
-  activeDeadlineSeconds: 3600
-  template:
-    spec:
-      restartPolicy: Never
-      containers:
-        - name: rsync
-          image: alpine:latest
-          command:
-            - sh
-            - -c
-            - |
-              apk add --no-cache rsync
-              rsync -av /backup/piracy/sonarr-config/ /data/
-              echo "Restore complete: sonarr-config"
-          volumeMounts:
-            - name: data
-              mountPath: /data
-            - name: backup
-              mountPath: /backup
-              readOnly: true
-          resources:
-            requests:
-              cpu: 100m
-              memory: 128Mi
-            limits:
-              cpu: "1"
-              memory: 512Mi
-      volumes:
-        - name: data
-          persistentVolumeClaim:
-            claimName: sonarr-config
-        - name: backup
-          nfs:
-            server: 192.168.0.29
-            path: /mnt/RAID/docker/backups-iscsi
-      nodeSelector:
-        svccontroller.k3s.cattle.io/lbpool: lamg
----
-apiVersion: batch/v1
-kind: Job
-metadata:
   name: restore-tachidesk-data-nfs
   namespace: piracy
   labels:
@@ -1045,53 +857,6 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: tachidesk-data-nfs
-        - name: backup
-          nfs:
-            server: 192.168.0.29
-            path: /mnt/RAID/docker/backups-iscsi
-      nodeSelector:
-        svccontroller.k3s.cattle.io/lbpool: lamg
----
-apiVersion: batch/v1
-kind: Job
-metadata:
-  name: restore-anisub-data
-  namespace: piracy
-  labels:
-    app: pvc-restore
-spec:
-  backoffLimit: 2
-  activeDeadlineSeconds: 3600
-  template:
-    spec:
-      restartPolicy: Never
-      containers:
-        - name: rsync
-          image: alpine:latest
-          command:
-            - sh
-            - -c
-            - |
-              apk add --no-cache rsync
-              rsync -av /backup/piracy/anisub-data/ /data/
-              echo "Restore complete: anisub-data"
-          volumeMounts:
-            - name: data
-              mountPath: /data
-            - name: backup
-              mountPath: /backup
-              readOnly: true
-          resources:
-            requests:
-              cpu: 100m
-              memory: 128Mi
-            limits:
-              cpu: "1"
-              memory: 512Mi
-      volumes:
-        - name: data
-          persistentVolumeClaim:
-            claimName: anisub-data
         - name: backup
           nfs:
             server: 192.168.0.29
@@ -1515,53 +1280,6 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: trek-uploads
-        - name: backup
-          nfs:
-            server: 192.168.0.29
-            path: /mnt/RAID/docker/backups-iscsi
-      nodeSelector:
-        svccontroller.k3s.cattle.io/lbpool: lamg
----
-apiVersion: batch/v1
-kind: Job
-metadata:
-  name: restore-houndarr-data
-  namespace: piracy
-  labels:
-    app: pvc-restore
-spec:
-  backoffLimit: 2
-  activeDeadlineSeconds: 3600
-  template:
-    spec:
-      restartPolicy: Never
-      containers:
-        - name: rsync
-          image: alpine:latest
-          command:
-            - sh
-            - -c
-            - |
-              apk add --no-cache rsync
-              rsync -av /backup/piracy/houndarr-data/ /data/
-              echo "Restore complete: houndarr-data"
-          volumeMounts:
-            - name: data
-              mountPath: /data
-            - name: backup
-              mountPath: /backup
-              readOnly: true
-          resources:
-            requests:
-              cpu: 100m
-              memory: 128Mi
-            limits:
-              cpu: "1"
-              memory: 512Mi
-      volumes:
-        - name: data
-          persistentVolumeClaim:
-            claimName: houndarr-data
         - name: backup
           nfs:
             server: 192.168.0.29
