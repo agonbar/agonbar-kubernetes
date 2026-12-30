@@ -297,7 +297,7 @@ data:
     DAY = 86400
     # Quiet time per case type before the scan acts or tells: since the last progress
     # for a stall, since first seen for the rest. A case that goes away restarts it.
-    WAIT = {"stalled_partial": DAY, "unchecked": DAY, "health": 12 * 3600}
+    WAIT = {"stalled_partial": DAY, "unchecked": DAY, "lost_files": DAY, "health": 12 * 3600}
     RAN_OUT_DAYS = 7          # a ran-out episode or movie is searched again once a day; after this long it stops looking
     RAN_OUT_KEEP_S = 3 * DAY  # a slot out of ran_out this long (found a release) starts its clock again
     DIGEST_HOUR = 9           # the daily summary, Europe/Madrid
@@ -326,6 +326,7 @@ data:
         "paused_nospace": "skip",   # paused, and resuming would fill the SSD: wait for space
         "stalled_zero": "auto",     # 0 %, no seeds, no speed for STALL_HOURS: swap the release
         "stalled_partial": "auto",  # stalled above 0 % and no progress for a day (WAIT): swap the release
+        "lost_files": "auto",       # finished and waiting to import for a day (WAIT), but its torrent is gone from qBittorrent: swap the release
         "stalled_upgrade": "auto",  # stalled, and every slot it fills already holds a 1080p+ file: remove it, stop searching them
         "no_id": "skip",            # stalled or paused, but HolyArrs has no download id to call
         "held_ok": "auto",          # held for another reason, and this steward's own checks (audio, length, subtitles) pass: import
@@ -400,7 +401,7 @@ data:
         ("holyarrs", "POST", re.compile(r"^/api/v1/downloads/\d+/mark-failed$"), lambda b: b is None),
         ("holyarrs", "POST", re.compile(r"^/api/v1/downloads/\d+/resume$"), lambda b: b is None),
         ("holyarrs", "POST", re.compile(r"^/api/v1/downloads/\d+/remove$"),
-         lambda b: b == {"delete_files": True, "turn_down": True, "search_again": False}),
+         lambda b: isinstance(b, dict) and isinstance(b.get("search_again"), bool) and {**b, "search_again": False} == {"delete_files": True, "turn_down": True, "search_again": False}),
         ("holyarrs", "POST", re.compile(r"^/api/v1/manual-import$"),
          lambda b: isinstance(b, dict) and set(b) == {"items"} and b["items"] and all(
              {"path", "slot_id", "mode"} <= set(i) <= {"path", "slot_id", "mode", "replace"} and i["mode"] == "copy"
@@ -1253,7 +1254,8 @@ data:
         BAD = ("failed", "import_refused")
         # HolyArrs lists only its newest 500 downloads (2026-12-29: 35 of the 40 waiting for a
         # decision were older, so their files looked missing). The rest come from qBittorrent.
-        full_tors = {t["hash"].lower(): t for t in qb.get("/api/v2/torrents/info") if t["progress"] >= 1}
+        tors = {t["hash"].lower(): t for t in qb.get("/api/v2/torrents/info")}
+        full_tors = {h: t for h, t in tors.items() if t["progress"] >= 1}
         for h, ds in rows.items():
             old = [d for d in ds if d["id"] and d["id"] not in raw and d["phase"] in ("needs_a_decision", "failed")]
             if old and h in full_tors:
@@ -1731,6 +1733,17 @@ data:
         for d in mine:
             if not d.get("can_act"):
                 continue
+            # HolyArrs waits forever for a finished torrent someone deleted (Child of Kamiari
+            # Month: 2026-12-14 to 12-30).
+            if (d["phase"] == "waiting_to_import" and d["id"] and d.get("downloader_kind") == "qbittorrent"
+                    and d.get("hash") and d["hash"].lower() not in tors):
+                out[f"lost:dl{d['id']}"] = {
+                    "type": "lost_files", "show": show_of(d), "ep": d.get("covers") or "",
+                    "text": f"{what(d)}: terminada y esperando importarse, pero su torrent ya no está en qBittorrent («{d['name']}»)",
+                    "options": [{"label": "quitarla, rechazar ese release y buscar otro",  # mark-failed answers 409: it is finished
+                                 "calls": [call("POST", f"/api/v1/downloads/{d['id']}/remove",
+                                                {"delete_files": True, "turn_down": True, "search_again": True})]}]}
+                continue
             quiet = not d.get("speed") and not d.get("seeds_total") and ago(d.get("started_at")) > STALL_HOURS * 3600
             if not (d["phase"] == "stalled" or (d["phase"] == "downloading" and d.get("progress", 0) < 1 and quiet)):
                 continue
@@ -2205,6 +2218,7 @@ data:
     AUTO_DONE = {
         "paused": "reanudado",
         "stalled_zero": "sin semillas, busco otra versión",
+        "lost_files": "terminada pero su torrent ya no estaba, busco otra versión",
         "held_lang_ok": "importado, Whisper oye el audio original ({why})",
         "held_lang_better": "importado, sustituye un fichero con menos puntos ({why})",
         "held_lang_wrong": "sin audio original ({why}), busco otra versión",
