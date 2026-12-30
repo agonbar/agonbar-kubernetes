@@ -78,6 +78,12 @@ spec:
             periodSeconds: 30
             timeoutSeconds: 10
             failureThreshold: 6
+      # Next to nas02. From ovh02 every NFS metadata call crosses the tailnet and
+      # a 1-byte PUT took 1.1 to 3.7 s, over the 1.5 s reactive-resume allows its
+      # storage check, so the app was marked unhealthy and restarted for days.
+      nodeSelector:
+        svccontroller.k3s.cattle.io/lbpool: lamg
+        kubernetes.io/arch: amd64
       volumes:
       - name: minio
         persistentVolumeClaim:
@@ -93,9 +99,8 @@ spec:
 # that warning is about many drives and concurrent load. This is one drive
 # serving one bucket of CV exports for one user.
 #
-# No nodeSelector on the Deployment on purpose: NFS is reachable from any node,
-# so minio stays free to move. Its only client, reactive-resume, talks to it
-# through the cluster Service and does not care where it runs.
+# NFS is reachable from any node, but only the lamg pool is close enough to nas02
+# to serve it at a usable speed, hence the nodeSelector on the Deployment.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

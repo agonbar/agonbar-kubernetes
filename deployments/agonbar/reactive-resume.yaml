@@ -156,9 +156,10 @@ spec:
               # Estimacion, pendiente de medir en reposo una vez lleve un rato.
               cpu: 100m
               memory: 512Mi
+          # Not /api/health: that one answers 503 when the database or minio is
+          # slow, and restarting this container fixes neither.
           livenessProbe:
-            httpGet:
-              path: /api/health
+            tcpSocket:
               port: 3000
             initialDelaySeconds: 60
             periodSeconds: 30
