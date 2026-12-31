@@ -79,7 +79,7 @@ spec:
             - name: TS_SERVE_CONFIG
               value: /config/serve.json
             - name: TS_EXTRA_ARGS
-              value: "--login-server=https://headscale.prd.senseizero.es"
+              value: "--login-server=https://headscale.prd.senseizero.es --advertise-tags=tag:share-with-sensei"
             - name: TS_AUTHKEY
               valueFrom:
                 secretKeyRef:
