@@ -1,0 +1,74 @@
+# The speech to text engine Home Assistant talks to (Wyoming, no key, only
+# inside the cluster). It hands every phrase to LiteLLM's `whisper`: work-vm-00's
+# GPU, and with that off the CPU copies on sensei-ovh and nas02.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: wyoming-whisper
+  namespace: whisper
+  labels:
+    app: wyoming-whisper
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: wyoming-whisper
+  template:
+    metadata:
+      labels:
+        app: wyoming-whisper
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - {key: kubernetes.io/arch, operator: In, values: [amd64]}
+                  # It has to outlive the machine it covers for.
+                  - {key: kubernetes.io/hostname, operator: NotIn, values: [work-vm-00]}
+      imagePullSecrets:
+        - name: ghcr-agonbar
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: bridge
+          image: ghcr.io/agonbar/wyoming-whisper-bridge:0.2.0
+          args:
+            - --addr=0.0.0.0:7891
+            - --api=https://litellm.senseivision.ai/v1/audio/transcriptions
+            - --api-key-file=/key/key
+            - --api-model=whisper
+            - --languages=es,en  # the first is the default when none is sent
+            - --timeout=10m  # on CPU a phrase takes one to two minutes
+          ports:
+            - {name: wyoming, containerPort: 7891}
+          readinessProbe:
+            tcpSocket: {port: wyoming}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: key, mountPath: /key, readOnly: true}
+          resources:
+            requests: {cpu: 5m, memory: 16Mi}
+            limits: {memory: 256Mi}
+      volumes:
+        - name: key
+          secret: {secretName: litellm-key}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: wyoming-whisper
+  namespace: whisper
+spec:
+  selector:
+    app: wyoming-whisper
+  ports:
+    - {name: wyoming, port: 7891, targetPort: wyoming}
