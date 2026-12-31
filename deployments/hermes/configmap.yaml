@@ -1144,8 +1144,12 @@ data:
         try:
             path, base, _ = f
             t = get(f"/api/v1/titles/{it['title_id']}")
-            name = norm(base.rsplit(".", 1)[0])
-            if not any(name.startswith(n + " ") for n in title_names(t)) or str(it["year"]) not in name.split():
+            # Without its [Group]. The release name is the movie's (HolyArrs matched it), so a
+            # name it gives in brackets counts, and so does its year: «Child of Kamiari Month
+            # (2021) (Kamiarizuki no Kodomo)» was turned down on 2026-12-30.
+            name, rel = norm(re.sub(r"^(?:\s*\[[^\]]*\])+", "", base.rsplit(".", 1)[0])), it.get("release_name") or ""
+            names = title_names(t) | {n for n in map(norm, re.findall(r"\(([^()]+)\)", rel)) if len(n) >= 8 and " " in n}
+            if not any((name + " ").startswith(n + " ") for n in names) or str(it["year"]) not in name.split() + norm(rel).split():
                 return None, "El nombre del fichero no dice que sea ella"
             pr = probe([path]).get(path) or {}
             want, got = t.get("runtime_minutes") or 0, pr.get("duration", 0) / 60
@@ -1555,7 +1559,7 @@ data:
             swap = {"label": "cambiar de release (rechaza esta y busca otra)",
                     "calls": [call("POST", f"/api/v1/needs-decision/{it['slot_id']}/decide",
                                    {"action": "turn_down", "pack": bool(pack)})]}
-            if reason.startswith("Held for review by a plugin"):
+            if reason.startswith(("Held for review by a plugin", "Inspected audio does not establish")):
                 why = reason.split(":", 2)[-1].strip()
                 files = videos(raw[did]) if did in raw else []
                 mapping, imp = None, None
@@ -1964,13 +1968,18 @@ data:
         for d in sorted((d for d in mine if d["phase"] == "paused" and d.get("can_act") and f"wrong:{dkey(d)}" not in out), key=left):
             mine_s = seasons(d)
             earlier = {s for s in pending.get(d.get("title_id"), set()) if mine_s and s < min(mine_s)}
+            # In error, not paused by anyone: the SSD filled up (2026-12-31). Resuming only
+            # queues it again, so it waits just for the SSD to stop being low.
+            error = (tors.get((d.get("hash") or "").lower()) or {}).get("state") == "error"
+            if error:
+                earlier = set()
             blocked = f" (espera: temporada {', '.join(map(str, sorted(earlier)))} pendiente)" if earlier else ""
-            kind = "no_id" if not d["id"] else "paused_blocked" if earlier else "paused_nospace" if left(d) > room else "paused"
-            if kind == "paused":
+            kind = "no_id" if not d["id"] else "paused_blocked" if earlier else "paused_nospace" if (free < DISK_MIN_FREE_GB * 1e9 if error else left(d) > room) else "paused"
+            if kind == "paused" and not error:
                 room -= left(d)
             out[f"paused:{dkey(d)}"] = {
                 "type": kind, "show": show_of(d), "ep": d.get("covers") or "",
-                "text": f"{what(d)}: pausada en qBittorrent al {pct(d.get('progress'))}{blocked} («{d['name']}»)",
+                "text": f"{what(d)}: {'en error' if error else 'pausada'} en qBittorrent al {pct(d.get('progress'))}{blocked} («{d['name']}»)",
                 "options": [{"label": "reanudarla", "calls": [call("POST", f"/api/v1/downloads/{d['id']}/resume")]}]}
 
         # 4b. qBittorrent runs max_active_torrents at most, and one without seeds keeps its
