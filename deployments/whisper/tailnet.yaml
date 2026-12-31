@@ -1,0 +1,100 @@
+# whisper-nas02:8912 on the tailnet, so sensei-ovh's llm-bridge can publish it for
+# LiteLLM. Same shape and reasons as deployments/strata/tailnet.yaml.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: whisper-tailnet
+  namespace: whisper
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: whisper-tailnet
+  namespace: whisper
+rules:
+  # create cannot be restricted to a resourceName
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["whisper-tailnet-ts-state"]
+    verbs: ["get", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: whisper-tailnet
+  namespace: whisper
+subjects:
+  - kind: ServiceAccount
+    name: whisper-tailnet
+    namespace: whisper
+roleRef:
+  kind: Role
+  name: whisper-tailnet
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: whisper-tailnet-serve
+  namespace: whisper
+data:
+  serve.json: |
+    {"TCP": {"8912": {"TCPForward": "whisper.whisper.svc.cluster.local:8912"}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: whisper-tailnet
+  namespace: whisper
+  labels:
+    app: whisper-tailnet
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate  # un solo nodo de tailnet con este estado
+  selector:
+    matchLabels:
+      app: whisper-tailnet
+  template:
+    metadata:
+      labels:
+        app: whisper-tailnet
+    spec:
+      serviceAccountName: whisper-tailnet
+      containers:
+        - name: tailscale
+          image: ghcr.io/tailscale/tailscale:latest
+          env:
+            - name: TS_KUBE_SECRET
+              value: whisper-tailnet-ts-state
+            - name: TS_HOSTNAME
+              value: whisper-nas02
+            - name: TS_USERSPACE
+              value: "true"
+            - name: TS_SERVE_CONFIG
+              value: /config/serve.json
+            - name: TS_EXTRA_ARGS
+              value: "--login-server=https://headscale.prd.senseizero.es"
+            - name: TS_AUTHKEY
+              valueFrom:
+                secretKeyRef:
+                  name: tailscale-auth
+                  key: TS_AUTHKEY
+                  optional: true
+          volumeMounts:
+            - name: serve
+              mountPath: /config
+              readOnly: true
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+      volumes:
+        - name: serve
+          configMap:
+            name: whisper-tailnet-serve

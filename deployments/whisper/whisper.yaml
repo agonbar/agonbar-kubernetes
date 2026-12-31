@@ -1,0 +1,84 @@
+# Speech to text on nas02's CPU, for when work-vm-00 (GPU) is off. LiteLLM falls
+# back here on its own. Same whisper.cpp 1.8.5 and the same large-v3-turbo f16 file
+# as the GPU, both inside the image (dotfiles, nix/pkgs/whisper-stt-image): the
+# text is the same, only slower.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: whisper
+  namespace: whisper
+  labels:
+    app: whisper
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate  # two copies of the model do not fit in the node
+  selector:
+    matchLabels:
+      app: whisper
+  template:
+    metadata:
+      labels:
+        app: whisper
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: nas02-k3s
+      imagePullSecrets:
+        - name: ghcr-agonbar
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        # No authentication of its own: loopback only.
+        - name: whisper-server
+          image: ghcr.io/agonbar/whisper-stt:1.8.5-1
+          args: [whisper-server, -m, /model.bin, -t, "5", --host, 127.0.0.1, --port, "8910", --convert, --tmp-dir, /tmp]
+          securityContext: &locked
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+          resources:
+            requests: {cpu: 250m, memory: 2300Mi, ephemeral-storage: 100Mi}
+            limits: {cpu: "5", memory: 4Gi, ephemeral-storage: 2Gi}
+        # OpenAI-shaped /v1/audio/transcriptions, only with the key.
+        - name: door
+          image: ghcr.io/agonbar/whisper-stt:1.8.5-1
+          args:
+            - wyoming-whisper-bridge
+            - --addr=127.0.0.1:7891
+            - --auth-http-addr=0.0.0.0:8912
+            - --auth-key-file=/key/key
+            - --api=http://127.0.0.1:8910/inference
+            - --timeout=5h  # a whole meeting goes in one request
+          ports:
+            - {name: http, containerPort: 8912}
+          readinessProbe:
+            tcpSocket: {port: http}
+          securityContext: *locked
+          volumeMounts:
+            - {name: key, mountPath: /key, readOnly: true}
+          resources:
+            requests: {cpu: 5m, memory: 16Mi}
+            limits: {memory: 1Gi}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 1Gi}
+        - name: key
+          secret: {secretName: whisper-key}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: whisper
+  namespace: whisper
+spec:
+  selector:
+    app: whisper
+  ports:
+    - {name: http, port: 8912, targetPort: http}
