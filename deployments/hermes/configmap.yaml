@@ -565,6 +565,8 @@ data:
     KUBECTL = "/usr/local/bin/kubectl"
     KUBECONFIG = os.environ.get("STEWARD_KUBECONFIG", "/opt/data/.kube/config")
     MEDIA_POD = ("piracy", "deploy/bookorbit")
+    # Straight to work-vm-00: LiteLLM drops language_probabilities, the one thing asked for
+    # here. With that box off the check counts as "unchecked" and is retried.
     WHISPER = os.environ.get("STEWARD_WHISPER", "http://work-vm-00:8911/v1/audio/transcriptions")
     LANG_SURE = 0.85      # one sample this sure decides
     LANG_AGREE = 0.6      # two samples that agree decide when each is this sure, or one is LANG_SURE
