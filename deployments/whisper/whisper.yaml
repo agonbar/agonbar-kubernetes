@@ -35,8 +35,8 @@ spec:
       containers:
         # No authentication of its own: loopback only.
         - name: whisper-server
-          image: ghcr.io/agonbar/whisper-stt:1.8.5-1
-          args: [whisper-server, -m, /model.bin, -t, "5", --host, 127.0.0.1, --port, "8910", --convert, --tmp-dir, /tmp]
+          image: ghcr.io/agonbar/whisper-stt:1.8.5-2
+          args: [whisper-server, -m, /model.bin, -t, "4", --host, 127.0.0.1, --port, "8910", --convert, --tmp-dir, /tmp]
           securityContext: &locked
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -45,10 +45,12 @@ spec:
             - {name: tmp, mountPath: /tmp}
           resources:
             requests: {cpu: 250m, memory: 2300Mi, ephemeral-storage: 100Mi}
-            limits: {cpu: "5", memory: 4Gi, ephemeral-storage: 2Gi}
+            # No cpu limit: throttling stalls its spinning threads and doubles the
+            # time. The low request already makes it yield to its neighbours.
+            limits: {memory: 4Gi, ephemeral-storage: 2Gi}
         # OpenAI-shaped /v1/audio/transcriptions, only with the key.
         - name: door
-          image: ghcr.io/agonbar/whisper-stt:1.8.5-1
+          image: ghcr.io/agonbar/whisper-stt:1.8.5-2
           args:
             - wyoming-whisper-bridge
             - --addr=127.0.0.1:7891
