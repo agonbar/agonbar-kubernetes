@@ -67,7 +67,7 @@ spec:
               hermes config set agent.clarify_timeout 540
               hermes config set display.language es
               # A voice note takes minutes while work-vm-00 is off.
-              hermes config set stt.providers.whispercpp.timeout 600
+              hermes config set --force stt.providers.whispercpp.timeout 600
               # "Working, 6 min" notices, which are not translated.
               hermes config set display.long_running_notifications false
               chown 10000:10000 /opt/data/config.yaml /opt/data/SOUL.md
