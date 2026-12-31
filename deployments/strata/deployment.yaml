@@ -20,7 +20,7 @@ metadata:
   labels:
     app: strata
 spec:
-  replicas: 0  # Mistral 5 Nano IQ2 test, strata-back puts it back at 18:31
+  replicas: 1
   strategy:
     type: Recreate  # una GPU y un hostPath
   selector:
