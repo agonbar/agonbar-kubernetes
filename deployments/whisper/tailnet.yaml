@@ -1,6 +1,7 @@
 # whisper-nas02:8912 on the tailnet, so sensei-ovh's llm-bridge can publish it for
-# LiteLLM. Same shape and reasons as deployments/strata/tailnet.yaml. The tag is the
-# tailnet's opt-in for Sensei's hosts; without it their dial times out.
+# LiteLLM. Same shape and reasons as deployments/strata/tailnet.yaml. The
+# headscale node (415) carries tag:share-with-sensei, set on the server; without it
+# the dial from Sensei's hosts times out.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -78,7 +79,7 @@ spec:
             - name: TS_SERVE_CONFIG
               value: /config/serve.json
             - name: TS_EXTRA_ARGS
-              value: "--login-server=https://headscale.prd.senseizero.es --advertise-tags=tag:share-with-sensei --reset"
+              value: "--login-server=https://headscale.prd.senseizero.es"
             - name: TS_AUTHKEY
               valueFrom:
                 secretKeyRef:
