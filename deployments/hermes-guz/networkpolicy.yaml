@@ -42,13 +42,21 @@ spec:
               app: hermes-guz-taller
       ports:
         - port: 8766
-    # work-vm-00 over the tailnet: Qwen4 (8080) and the whisper bridge (7891).
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: whisper
+          podSelector:
+            matchLabels:
+              app: wyoming-whisper
+      ports:
+        - port: 7891
+    # work-vm-00 over the tailnet: Qwen4.
     - to:
         - ipBlock:
             cidr: 100.72.0.8/32
       ports:
         - port: 8080
-        - port: 7891
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
